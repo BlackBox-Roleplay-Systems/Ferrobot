@@ -1,10 +1,16 @@
 //! Content made on another grid (Hypergrid): the visitor takes a box it made there into its
 //! inventory and writes a notecard there, then goes home and uses both. The items land in the
 //! home inventory; this checks whether the assets behind them came home too.
+//!
+//! A grid may keep content made there (Tranquillity: `[HGInventoryAccessModule]
+//! OutboundPermission = false`, its default). It must then say so while the visitor is there: an
+//! alert naming the item in double quotes. Each item must work at home exactly when the visitor
+//! was not told it would not.
 
 use super::Probe;
 use crate::options::hg_region_name;
 use ferro_client::Client;
+use ferro_client::Event;
 use ferro_client::inventory::InvItem;
 use glam::Vec3;
 use std::collections::HashMap;
@@ -12,6 +18,39 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const SETTLE: Duration = Duration::from_secs(5);
+
+/// The alerts received since the last call, without waiting.
+fn alerts_so_far(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut alerts = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(Event::Alert(message)) => alerts.push(message),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return alerts,
+        }
+    }
+}
+
+/// The alert, if any, that names `name` in double quotes.
+fn told_about<'a>(alerts: &'a [String], name: &str) -> Option<&'a str> {
+    let quoted = format!("\"{name}\"");
+    alerts
+        .iter()
+        .find(|a| a.contains(&quoted))
+        .map(String::as_str)
+}
+
+/// An item used at home: it must work exactly when the visitor was not told abroad that it would
+/// not. Returns the step's verdict and its note.
+fn judged(worked: bool, told: Option<&str>, failure: String) -> (bool, String) {
+    match (worked, told) {
+        (true, None) => (true, String::new()),
+        (false, Some(alert)) => (true, format!("as the other grid said: {alert}")),
+        (true, Some(alert)) => (false, format!("works, though the other grid said: {alert}")),
+        (false, None) => (false, format!("{failure}, and nothing said so abroad")),
+    }
+}
 
 /// Every item in the bot's inventory, by id (the folders fetched a few at a time).
 async fn all_items(client: &Client) -> HashMap<Uuid, InvItem> {
@@ -50,6 +89,7 @@ impl Probe {
             .unwrap_or_default();
         let note_name = format!("hg-note-{stamp}");
         let note_text = format!("written on {there} at {stamp}");
+        let mut events = client.subscribe();
 
         if !self
             .teleport_via(
@@ -146,6 +186,18 @@ impl Probe {
             format!("{note:?}"),
         );
         tokio::time::sleep(SETTLE).await;
+        let alerts = alerts_so_far(&mut events);
+        self.emit(
+            client,
+            "hgc-alerts-abroad",
+            true,
+            Instant::now(),
+            if alerts.is_empty() {
+                "none".into()
+            } else {
+                alerts.join(" | ")
+            },
+        );
 
         let home = o.home.clone();
         let back = format!("{}:{home}", o.home_gate());
@@ -200,6 +252,7 @@ impl Probe {
                 .map(|r| r.full_id)
                 .collect();
             let at = client.state().position + Vec3::new(3.0, 0.0, 0.0);
+            let told = told_about(&alerts, &item.name);
             let asked = client.rez(item, at).await;
             let mut rezzed = None;
             while asked.is_ok() && rezzed.is_none() && t.elapsed() < Duration::from_secs(15) {
@@ -211,17 +264,12 @@ impl Probe {
                     .into_iter()
                     .find(|r| !roots_before.contains(&r.full_id) && r.position.distance(at) < 4.0);
             }
-            self.emit(
-                client,
-                "hgc-rez-at-home",
+            let (ok, note) = judged(
                 rezzed.is_some(),
-                t,
-                if rezzed.is_some() {
-                    String::new()
-                } else {
-                    format!("nothing rezzed ({asked:?})")
-                },
+                told,
+                format!("nothing rezzed ({asked:?})"),
             );
+            self.emit(client, "hgc-rez-at-home", ok, t, note);
             if let Some(r) = rezzed {
                 let _ = client.delete_object(r.local_id).await;
             }
@@ -229,19 +277,43 @@ impl Probe {
         if let Some(item) = card {
             let t = Instant::now();
             let read = client.read_notecard(&item, "").await;
-            let ok = read.as_deref().is_ok_and(|s| s.contains(&note_text));
-            self.emit(
-                client,
-                "hgc-notecard-read-at-home",
-                ok,
-                t,
-                if ok {
-                    String::new()
-                } else {
-                    format!("{read:?}")
-                },
+            let (ok, note) = judged(
+                read.as_deref().is_ok_and(|s| s.contains(&note_text)),
+                told_about(&alerts, &item.name),
+                format!("{read:?}"),
             );
+            self.emit(client, "hgc-notecard-read-at-home", ok, t, note);
         }
         self.after(client, "after-hgc").await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_works_at_home_exactly_when_nothing_said_it_would_not() {
+        let alerts = vec![
+            "Notecard updated".to_owned(),
+            "This grid does not send content to other grids. \"Box\" is in your inventory, but \
+             it will only work on this grid."
+                .to_owned(),
+        ];
+        assert!(told_about(&alerts, "Box").is_some());
+        assert!(told_about(&alerts, "Note").is_none());
+        assert!(judged(true, None, String::new()).0, "sent home");
+        assert!(
+            judged(false, told_about(&alerts, "Box"), String::new()).0,
+            "kept, and said so"
+        );
+        assert!(
+            !judged(false, None, "lost".into()).0,
+            "kept, and nothing said"
+        );
+        assert!(
+            !judged(true, told_about(&alerts, "Box"), String::new()).0,
+            "a wrong notice"
+        );
     }
 }

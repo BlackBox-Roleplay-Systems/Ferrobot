@@ -602,7 +602,10 @@ LibreMetaverse client, in Rust, on the same client as the bot.
 - 🟡 `hg-content` (`--hg-region`): content made on another grid used at home, a taken box rezzed and
   a notecard written there read back. Run on two Tranquillity Hypergrid standalones on one host on
   21 November 2026: both fail with `OutboundPermission` at Tranquillity's default (false; the items
-  reach the home inventory, their assets stay on the other grid), both pass with it set to true
+  reach the home inventory, their assets stay on the other grid), both pass with it set to true.
+  An item kept on the other grid now passes when that grid told the visitor so (an alert naming
+  it): with Tranquillity's `fix/hg-outbound-permission-notice` the scenario passes with both
+  settings, and without that fix it still fails at the default (nothing said)
 - 🟡 `kick`: the region console's `kick user`, plain and with `--force`, through RemoteAdmin's
   `admin_console_command`; the agent must be in the home region and the neighbour first, then the
   bot must be told the operator's message, both regions must let the agent go
