@@ -638,6 +638,14 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   (the viewer's "requestonlinenotification"), drops a friend who ended the friendship
   (TerminateFriendship), and asks for offline IMs (RetrieveInstantMessages, Aurora's
   session_offline.rs; not yet the ReadOfflineMsgs capability); tested on the test grid
+- 🟡 `scripts`: a script saved in the inventory and put into a box, read back from the box's contents,
+  run, touched, a dialog answered, stopped, started, reset, saved again inside the box, a compile
+  error reported. Run on the 1.2 RC rig (2026-11-23): every step right, the engine InWorldz.Phlox
+- 🟡 The client's scripts (`scripts.rs`, Aurora's scripts.rs and task_inventory.rs): `create_script`,
+  `save_script` (UpdateScriptAgent), `save_task_script` (UpdateScriptTask, the compile result),
+  `task_inventory` (RequestTaskInventory, the file by xfer; not yet the RequestTaskInventory
+  capability), `script_running` (with the engine Tranquillity names), `set_script_running`,
+  `reset_script`; tested on the test grid. Not yet: SecondBot commands on them
 - ⬜ The client sometimes reads a packet seconds late in the first seconds after a login: a
   KickUser the region sent at once ended the session 8 s later. Find what holds the session loop
 - ⬜ More land: a terraform kept to a parcel with a selection off the 4 m grid (it edits the next

@@ -25,6 +25,7 @@ mod hypergrid;
 mod inventory;
 mod land;
 mod objects;
+mod scripts;
 mod sessions;
 mod social;
 
@@ -459,6 +460,7 @@ impl Probe {
             Scenario::Groups => self.groups(client).await,
             Scenario::GroupAdmin => self.group_admin(client).await,
             Scenario::Social => self.social(client).await,
+            Scenario::Scripts => self.scripts(client).await,
             // run by the round: the session ends in them
             Scenario::Restart
             | Scenario::AbandonedLogin

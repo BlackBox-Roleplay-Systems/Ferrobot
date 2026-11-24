@@ -15,7 +15,7 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
                         hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
-                        social (all)
+                        social, scripts (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
@@ -130,6 +130,9 @@ pub enum Scenario {
     /// Two avatars: local chat, IMs (one sent while the partner is offline), a friendship, a
     /// teleport offer, a notecard given.
     Social,
+    /// A script saved, put into a box, run, touched, a dialog answered, stopped, started,
+    /// reset, saved again in the box, and a compile error reported.
+    Scripts,
 }
 
 impl Scenario {
@@ -165,6 +168,7 @@ impl Scenario {
             "objects" => vec![Scenario::Objects],
             "inventory" => vec![Scenario::Inventory],
             "social" => vec![Scenario::Social],
+            "scripts" => vec![Scenario::Scripts],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
@@ -482,12 +486,24 @@ mod tests {
         let base = ["--user", "u", "--password-file", "pw"];
         let with = |more: &[&str]| parse(&[&base[..], more].concat());
         let ra = ["--remote-admin-password-file", "ra"];
-        let o = with(&[&["--scenarios", "objects,inventory,social"][..], &ra].concat())
-            .expect("options");
+        let o = with(
+            &[
+                &["--scenarios", "objects,inventory,social,scripts"][..],
+                &ra,
+            ]
+            .concat(),
+        )
+        .expect("options");
         assert_eq!(
             o.scenarios,
-            vec![Scenario::Objects, Scenario::Inventory, Scenario::Social]
+            vec![
+                Scenario::Objects,
+                Scenario::Inventory,
+                Scenario::Social,
+                Scenario::Scripts
+            ]
         );
+        assert!(with(&["--scenarios", "scripts"]).is_ok());
         assert!(
             with(&["--scenarios", "inventory"]).is_ok(),
             "no RemoteAdmin needed"
