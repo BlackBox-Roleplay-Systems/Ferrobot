@@ -22,8 +22,11 @@ mod group_admin;
 mod groups;
 mod hg_content;
 mod hypergrid;
+mod inventory;
 mod land;
+mod objects;
 mod sessions;
+mod social;
 
 /// How long a teleport may take to put the avatar at its target.
 const ARRIVAL_WAIT: Duration = Duration::from_secs(15);
@@ -115,6 +118,8 @@ impl Probe {
                 Scenario::Vanish => self.vanish(on).await,
                 Scenario::Kick => self.kick(on).await,
                 Scenario::Bake => self.bake(on).await,
+                Scenario::Objects => self.objects(on).await,
+                Scenario::Inventory => self.inventory(on).await,
                 _ => {
                     self.scenario(&on.client, scenario).await;
                     continue;
@@ -290,10 +295,25 @@ impl Probe {
         }
 
         // the home region, with the bot in it
+        let again = self.restart_home(on, "restart").await?;
+        self.after(&again.client, "restart-then").await;
+        Some(again)
+    }
+
+    /// The home region restarts (RemoteAdmin) with the bot in it: the notice comes, the session
+    /// ends, and the bot logs in again once the region is back, as Ferrobot does (FERRO_RELOG).
+    /// The steps are told as `<prefix>-<home>-notice`, `-session-ends` and `-relog`. Answers the
+    /// new session; the old one when the restart could not be asked for.
+    async fn restart_home(&mut self, on: Online, prefix: &str) -> Option<Online> {
+        let Some(admin) = self.admin.clone() else {
+            return Some(on);
+        };
+        let home = self.opts.home.clone();
+        let client = on.client.clone();
         let mut events = client.subscribe();
         let t = Instant::now();
         if let Err(e) = admin.restart(&home, RESTART_NOTICE).await {
-            self.emit(&client, &format!("restart-{home}"), false, t, e);
+            self.emit(&client, &format!("{prefix}-{home}"), false, t, e);
             return Some(on);
         }
         let notice =
@@ -311,7 +331,7 @@ impl Probe {
             .flatten();
         self.emit(
             &client,
-            &format!("restart-{home}-notice"),
+            &format!("{prefix}-{home}-notice"),
             notice.is_some(),
             t,
             match notice {
@@ -336,7 +356,7 @@ impl Probe {
                 let end = end.map_or_else(|e| format!("the session task: {e}"), |e| e.to_string());
                 self.emit(
                     &client,
-                    &format!("restart-{home}-session-ends"),
+                    &format!("{prefix}-{home}-session-ends"),
                     true,
                     t,
                     end,
@@ -345,7 +365,7 @@ impl Probe {
             Err(_) => {
                 self.emit(
                     &client,
-                    &format!("restart-{home}-session-ends"),
+                    &format!("{prefix}-{home}-session-ends"),
                     false,
                     t,
                     "the session went on through the restart".into(),
@@ -365,19 +385,18 @@ impl Probe {
                 let note = format!("{tries} logins, in {}", region_name(&again.client.state()));
                 self.record(
                     &again.client,
-                    &format!("restart-{home}-relog"),
+                    &format!("{prefix}-{home}-relog"),
                     true,
                     ended_at.elapsed(),
                     note,
                 );
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                self.after(&again.client, "restart-then").await;
                 return Some(again);
             }
             if ended_at.elapsed() > RESTART_BACK_WAIT {
                 self.record(
                     &client,
-                    &format!("restart-{home}-relog"),
+                    &format!("{prefix}-{home}-relog"),
                     false,
                     ended_at.elapsed(),
                     format!(
@@ -439,12 +458,15 @@ impl Probe {
             Scenario::Bom => self.bom(client).await,
             Scenario::Groups => self.groups(client).await,
             Scenario::GroupAdmin => self.group_admin(client).await,
+            Scenario::Social => self.social(client).await,
             // run by the round: the session ends in them
             Scenario::Restart
             | Scenario::AbandonedLogin
             | Scenario::Vanish
             | Scenario::Kick
-            | Scenario::Bake => {}
+            | Scenario::Bake
+            | Scenario::Objects
+            | Scenario::Inventory => {}
             Scenario::Unreachable => {
                 let unreachable = o.unreachable.clone();
                 self.refused(
@@ -901,6 +923,24 @@ impl Probe {
                 log::warn!("the results file: {e}");
             }
         }
+    }
+}
+
+/// Ask `look` every `every` until it finds something, at most `wait`; its last answer then.
+async fn poll<T, F, Fut>(wait: Duration, every: Duration, mut look: F) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    let t = Instant::now();
+    loop {
+        if let Some(v) = look().await {
+            return Some(v);
+        }
+        if t.elapsed() >= wait {
+            return None;
+        }
+        tokio::time::sleep(every).await;
     }
 }
 

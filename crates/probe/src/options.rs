@@ -14,14 +14,16 @@ ferro-probe: teleports and crossings against real regions, timed and judged
   --scenarios LIST      comma-separated: all (local, near, far, cross), local, near, far, cross,
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
-                        hg-content (all)
+                        hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
+                        social (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
   --stagger MS          milliseconds between the bots' logins (250); 0 logs them in at once
   --remote-admin-password-file FILE
                         the grid's RemoteAdmin password (OpenSim, at the login address): creates
-                        the other bots' accounts, restarts regions (the restart scenario)
+                        the other bots' accounts and the partner's (group-admin, social),
+                        restarts regions (restart, objects), kicks (kick)
   --home REGION         where the bot starts and comes back to (Alpha)
   --near REGION         the home region's neighbour to the east (Beta)
   --far REGION          a region far from home (Gamma)
@@ -119,6 +121,15 @@ pub enum Scenario {
     /// accepted, a plain member can neither eject nor promote, a role given and taken back, an
     /// ejection.
     GroupAdmin,
+    /// The bot's objects: a box made, moved, taken, rezzed again, deleted, worn and taken off,
+    /// and one kept through a restart of the home region (RemoteAdmin).
+    Objects,
+    /// The bot's inventory: the system folders, folders and items made, moved, renamed, thrown
+    /// away and brought back, a notecard and a texture, all still there after a new login.
+    Inventory,
+    /// Two avatars: local chat, IMs (one sent while the partner is offline), a friendship, a
+    /// teleport offer, a notecard given.
+    Social,
 }
 
 impl Scenario {
@@ -151,6 +162,9 @@ impl Scenario {
             "bom" => vec![Scenario::Bom],
             "groups" => vec![Scenario::Groups],
             "group-admin" => vec![Scenario::GroupAdmin],
+            "objects" => vec![Scenario::Objects],
+            "inventory" => vec![Scenario::Inventory],
+            "social" => vec![Scenario::Social],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
@@ -265,6 +279,17 @@ impl Options {
         }
         if o.bots > 1 && o.scenarios.contains(&Scenario::Restart) {
             return Err("--scenarios restart runs with one bot".into());
+        }
+        // objects restarts the home region; social makes the partner's account
+        for (sc, name) in [(Scenario::Objects, "objects"), (Scenario::Social, "social")] {
+            if o.scenarios.contains(&sc) && o.admin_password_file.is_none() {
+                return Err(format!(
+                    "--scenarios {name} needs --remote-admin-password-file"
+                ));
+            }
+        }
+        if o.bots > 1 && o.scenarios.contains(&Scenario::Objects) {
+            return Err("--scenarios objects runs with one bot".into());
         }
         if (o.scenarios.contains(&Scenario::Hypergrid)
             || o.scenarios.contains(&Scenario::HgContent))
@@ -450,6 +475,36 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn the_content_scenarios() {
+        let base = ["--user", "u", "--password-file", "pw"];
+        let with = |more: &[&str]| parse(&[&base[..], more].concat());
+        let ra = ["--remote-admin-password-file", "ra"];
+        let o = with(&[&["--scenarios", "objects,inventory,social"][..], &ra].concat())
+            .expect("options");
+        assert_eq!(
+            o.scenarios,
+            vec![Scenario::Objects, Scenario::Inventory, Scenario::Social]
+        );
+        assert!(
+            with(&["--scenarios", "inventory"]).is_ok(),
+            "no RemoteAdmin needed"
+        );
+        assert!(
+            with(&["--scenarios", "objects"]).is_err(),
+            "the restart needs RemoteAdmin"
+        );
+        assert!(
+            with(&["--scenarios", "social"]).is_err(),
+            "the partner's account needs RemoteAdmin"
+        );
+        assert!(
+            with(&[&["--scenarios", "objects", "--bots", "2"][..], &ra].concat()).is_err(),
+            "restarts with one bot"
+        );
+        assert!(with(&[&["--scenarios", "social", "--bots", "2"][..], &ra].concat()).is_ok());
     }
 
     #[test]
