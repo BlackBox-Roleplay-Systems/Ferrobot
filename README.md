@@ -568,6 +568,10 @@ cargo run -p ferro-probe -- --login-uri http://127.0.0.1:9000/ --user "Test User
 cargo run -p ferro-probe -- --login-uri http://127.0.0.1:9000/ --user "Test User" \
     --password-file .scratch/password --remote-admin-password-file .scratch/remoteadmin \
     --bots 5 --scenarios all,bounce,sit-cross,unreachable
+# on a grid the login address is the grid's: RemoteAdmin is on a region server
+cargo run -p ferro-probe -- --login-uri http://127.0.0.1:8002/ --user "Test User" \
+    --password-file .scratch/password --remote-admin-password-file .scratch/remoteadmin \
+    --remote-admin-uri http://127.0.0.1:9000/ --scenarios kick
 ```
 
 | Scenario | What it does |

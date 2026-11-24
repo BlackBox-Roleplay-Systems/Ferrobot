@@ -24,6 +24,9 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         the grid's RemoteAdmin password (OpenSim, at the login address): creates
                         the other bots' accounts and the partner's (group-admin, social),
                         restarts regions (restart, objects), kicks (kick)
+  --remote-admin-uri URI
+                        where RemoteAdmin answers (the login address): on a grid the login
+                        address is the grid's, so name a region server's here
   --home REGION         where the bot starts and comes back to (Alpha)
   --near REGION         the home region's neighbour to the east (Beta)
   --far REGION          a region far from home (Gamma)
@@ -58,6 +61,8 @@ pub struct Options {
     pub bots: u32,
     pub stagger: u64,
     pub admin_password_file: Option<PathBuf>,
+    /// RemoteAdmin's address, when it is not the login address (a grid's region server).
+    pub admin_uri: Option<String>,
     pub land_at: (f32, f32),
     pub login_wait: u64,
     /// The hypergrid scenario's region of another grid, `host:port:Region`.
@@ -191,6 +196,7 @@ impl Options {
             bots: 1,
             stagger: 250,
             admin_password_file: None,
+            admin_uri: None,
             land_at: (16.0, 16.0),
             login_wait: 150,
             hg_region: None,
@@ -239,6 +245,7 @@ impl Options {
                         .map_err(|_| "--stagger: a number of milliseconds")?
                 }
                 "--remote-admin-password-file" => o.admin_password_file = Some(value()?.into()),
+                "--remote-admin-uri" => o.admin_uri = Some(value()?),
                 "--land-at" => {
                     let v = value()?;
                     o.land_at = parse_land_at(&v)
@@ -439,6 +446,22 @@ mod tests {
     }
 
     #[test]
+    fn remote_admin_elsewhere() {
+        let o = parse(&[
+            "--user",
+            "u",
+            "--password-file",
+            "pw",
+            "--remote-admin-password-file",
+            "ra",
+            "--remote-admin-uri",
+            "http://127.0.0.1:9810/",
+        ])
+        .expect("options");
+        assert_eq!(o.admin_uri.as_deref(), Some("http://127.0.0.1:9810/"));
+    }
+
+    #[test]
     fn bots_and_restarts() {
         let o = parse(&[
             "--user",
@@ -453,6 +476,7 @@ mod tests {
         .expect("options");
         assert_eq!(o.bots, 4);
         assert_eq!(o.admin_password_file, Some(PathBuf::from("ra")));
+        assert_eq!(o.admin_uri, None);
         let base = ["--user", "u", "--password-file", "pw"];
         let with = |more: &[&str]| parse(&[&base[..], more].concat());
         assert!(with(&["--bots", "0"]).is_err());
