@@ -1392,6 +1392,17 @@ impl Region {
                     self.avatar_moved(from, to);
                 }
                 self.shared.saw(Seen::AutoPilot { params });
+            } else if method == "requestonlinenotification" {
+                // FriendsModule: each friend online is told (here, every one asked about)
+                let friends: Vec<Uuid> = params.iter().filter_map(|p| p.parse().ok()).collect();
+                let n = OnlineNotification {
+                    agent_block: friends
+                        .iter()
+                        .map(|f| online_notification::AgentBlock { agent_id: *f })
+                        .collect(),
+                };
+                self.send(from, &n, true);
+                self.shared.saw(Seen::OnlineNotificationRequest { friends });
             }
         } else if id == MoneyBalanceRequest::ID {
             self.balance(from);
@@ -1406,6 +1417,8 @@ impl Region {
                 });
                 self.balance(from);
             }
+        } else if id == RetrieveInstantMessages::ID {
+            self.shared.saw(Seen::RetrieveInstantMessages);
         } else if id == TerminateFriendship::ID {
             if let Ok(m) = pkt.decode::<TerminateFriendship>() {
                 self.shared.saw(Seen::EndFriendship {
@@ -1504,6 +1517,46 @@ impl Region {
                     }
                     self.shared.saw(Seen::MoveInventoryItem {
                         item: d.item_id,
+                        folder: d.folder_id,
+                        name,
+                    });
+                }
+            }
+        } else if id == UpdateInventoryItem::ID {
+            if let Ok(m) = pkt.decode::<UpdateInventoryItem>() {
+                for d in &m.inventory_data {
+                    let name = field_str(&d.name);
+                    if let Some(i) = self
+                        .shared
+                        .state()
+                        .inventory
+                        .items
+                        .iter_mut()
+                        .find(|i| i.id == d.item_id)
+                    {
+                        i.name = name.clone();
+                    }
+                    self.shared.saw(Seen::UpdateInventoryItem {
+                        item: d.item_id,
+                        name,
+                    });
+                }
+            }
+        } else if id == UpdateInventoryFolder::ID {
+            if let Ok(m) = pkt.decode::<UpdateInventoryFolder>() {
+                for d in &m.folder_data {
+                    let name = field_str(&d.name);
+                    if let Some(f) = self
+                        .shared
+                        .state()
+                        .inventory
+                        .folders
+                        .iter_mut()
+                        .find(|f| f.id == d.folder_id)
+                    {
+                        f.name = name.clone();
+                    }
+                    self.shared.saw(Seen::UpdateInventoryFolder {
                         folder: d.folder_id,
                         name,
                     });
@@ -2098,6 +2151,12 @@ impl Region {
                 c.position = ARRIVAL;
                 c.message = str_field(&text);
                 self.send(to, &m, false);
+            }
+            RegionCommand::TerminateFriendship { other } => {
+                let mut m = TerminateFriendship::default();
+                m.agent_data.agent_id = self.shared.agent_id;
+                m.ex_block.other_id = other;
+                self.send(to, &m, true);
             }
             RegionCommand::Im { from, text } => {
                 let mut m = ImprovedInstantMessage::default();

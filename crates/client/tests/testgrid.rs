@@ -1196,3 +1196,86 @@ async fn the_ground_and_the_parcel_overlay_are_known_from_the_region() {
     assert_eq!(o.updates, 4);
     assert!(matches!(r.logout().await, End::LoggedOut));
 }
+
+#[tokio::test]
+async fn a_friendship_accepted_asks_whether_the_friend_is_online_and_an_ended_one_is_dropped() {
+    let r = connect().await;
+    let friend = ferro_testgrid::Resident {
+        id: Uuid::from_u128(0x5eed_0042),
+        first: "New".into(),
+        last: "Friend".into(),
+    };
+    r.client.offer_friendship(friend.id).await.expect("offer");
+    r.grid.accept_bot_friendship(&friend);
+    // LLIMProcessing: the viewer asks, the region answers with an OnlineNotification
+    assert!(
+        r.grid
+            .wait_for(WAIT, |s| matches!(
+                s,
+                Seen::OnlineNotificationRequest { friends } if friends == &vec![friend.id]
+            ))
+            .await
+    );
+    assert!(
+        state_until(&r.client, |st| st.friends.contains(&friend.id)
+            && st.friends_online.contains(&friend.id))
+        .await
+    );
+    r.grid.end_friendship_with(&friend);
+    assert!(
+        state_until(&r.client, |st| !st.friends.contains(&friend.id)
+            && !st.friends_online.contains(&friend.id))
+        .await
+    );
+    r.client.retrieve_offline_ims().await.expect("retrieve");
+    assert!(
+        r.grid
+            .wait_for(WAIT, |s| matches!(s, Seen::RetrieveInstantMessages))
+            .await
+    );
+    assert!(matches!(r.logout().await, End::LoggedOut));
+}
+
+#[tokio::test]
+async fn items_and_folders_are_renamed_as_the_viewer_renames_them() {
+    use ferro_testgrid::inventory as inv;
+    let r = connect().await;
+    r.client
+        .rename_item(inv::BOX, "Big Box")
+        .await
+        .expect("rename the item");
+    let folder = r
+        .client
+        .folder_contents(inv::ROOT)
+        .await
+        .expect("the root")
+        .folders
+        .into_iter()
+        .find(|f| f.id == inv::STUFF)
+        .expect("a folder");
+    r.client
+        .rename_folder(&folder, "Things")
+        .await
+        .expect("rename the folder");
+    assert!(
+        r.grid
+            .wait_until(WAIT, |_| {
+                let now = r.grid.inventory();
+                now.items
+                    .iter()
+                    .any(|i| i.id == inv::BOX && i.name == "Big Box")
+                    && now.folders.iter().any(|f| {
+                        f.id == inv::STUFF && f.name == "Things" && f.parent == folder.parent
+                    })
+            })
+            .await,
+        "{:?}",
+        r.grid.inventory()
+    );
+    assert!(
+        r.grid
+            .count(|s| matches!(s, Seen::UpdateInventoryItem { .. }))
+            == 1
+    );
+    assert!(matches!(r.logout().await, End::LoggedOut));
+}

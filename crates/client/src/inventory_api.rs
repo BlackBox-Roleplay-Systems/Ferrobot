@@ -313,12 +313,32 @@ impl Client {
         .await
     }
 
-    /// Rename an item where it is.
+    /// Rename an item where it is, as the viewer does: the item sent back with its new name
+    /// (UpdateInventoryItem). A MoveInventoryItem's new name is what LibreMetaverse sends, and
+    /// OpenSim drops it.
     pub async fn rename_item(&self, item: Uuid, name: &str) -> Result<(), ClientError> {
-        let Some(i) = self.inventory_item(item).await? else {
+        let Some(mut i) = self.inventory_item(item).await? else {
             return Err(ClientError::Refused("Unable to find inventory item".into()));
         };
-        self.move_item(item, i.parent, Some(name)).await
+        i.name = name.to_owned();
+        let item = Box::new(i);
+        self.inventory_ask(|reply| InventoryRequest::UpdateItem { item, reply })
+            .await
+    }
+
+    /// Rename a folder where it is (UpdateInventoryFolder, its parent and type sent as they
+    /// are). A system folder keeps its type.
+    pub async fn rename_folder(&self, folder: &InvFolder, name: &str) -> Result<(), ClientError> {
+        let (id, parent, name) = (folder.id, folder.parent, name.to_owned());
+        let type_default = i8::try_from(folder.type_default).unwrap_or(-1);
+        self.inventory_ask(|reply| InventoryRequest::UpdateFolder {
+            folder: id,
+            parent,
+            type_default,
+            name,
+            reply,
+        })
+        .await
     }
 
     pub async fn move_folder(&self, folder: Uuid, parent: Uuid) -> Result<(), ClientError> {

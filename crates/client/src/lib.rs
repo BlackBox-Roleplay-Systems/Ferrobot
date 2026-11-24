@@ -167,6 +167,8 @@ pub(crate) enum Interaction {
     FindAgent { prey: Uuid },
     /// MuteListRequest, without a cached copy.
     RequestMuteList,
+    /// RetrieveInstantMessages: the IMs kept while the bot was offline.
+    RetrieveOfflineIms,
     /// AgentAnimation: animations started (true) or stopped.
     Animate { anims: Vec<(Uuid, bool)> },
     /// SoundTrigger where the bot stands.
@@ -1065,6 +1067,14 @@ impl Client {
         })
         .await?
         .map_err(ClientError::Refused)
+    }
+
+    /// Ask for the instant messages the grid kept while the bot was offline: they come as
+    /// ordinary IMs, `offline` set. By the RetrieveInstantMessages message, the viewer's legacy
+    /// request (LLIMProcessing::requestOfflineMessagesLegacy, as Aurora's session_offline.rs),
+    /// which OpenSim's offline message modules answer.
+    pub async fn retrieve_offline_ims(&self) -> Result<(), ClientError> {
+        self.interact(Interaction::RetrieveOfflineIms).await
     }
 
     /// Start and stop animations (AgentAnimation).

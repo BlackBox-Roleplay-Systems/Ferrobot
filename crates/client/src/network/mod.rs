@@ -601,6 +601,13 @@ impl Session<'_> {
                 self.send(&m, true);
             }
             Interaction::RequestMuteList => self.request_mute_list(),
+            Interaction::RetrieveOfflineIms => {
+                // LLIMProcessing::requestOfflineMessagesLegacy (Aurora's session_offline.rs)
+                let mut m = RetrieveInstantMessages::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                self.send(&m, true);
+            }
             Interaction::Animate { anims } => {
                 let mut m = AgentAnimation::default();
                 m.agent_data.agent_id = agent;
@@ -1545,7 +1552,32 @@ impl Session<'_> {
             binary_bucket: b.binary_bucket,
         };
         self.on_session_message(&im);
+        if im.dialog == crate::events::dialog::FRIENDSHIP_ACCEPTED && !im.offline {
+            self.on_friendship_accepted(im.from_agent_id);
+        }
         self.shared.emit(Event::InstantMessage(im));
+    }
+
+    /// A friendship the bot offered was accepted: the new friend joins the list, and the region
+    /// is asked whether they are online, as LLIMProcessing::processNewMessage does for
+    /// IM_FRIENDSHIP_ACCEPTED (formFriendship, then the GenericMessage
+    /// "requestonlinenotification"): the region sends no OnlineNotification to the offerer by
+    /// itself (OpenSim's FriendsModule.AddFriendship sends one to the one who accepted only).
+    fn on_friendship_accepted(&mut self, friend: Uuid) {
+        {
+            let mut st = self.shared.state_mut();
+            if !st.friends.contains(&friend) {
+                st.friends.push(friend);
+            }
+        }
+        let mut m = GenericMessage::default();
+        m.agent_data.agent_id = self.login.agent_id;
+        m.agent_data.session_id = self.login.session_id;
+        m.method_data.method = str_field("requestonlinenotification");
+        m.param_list = vec![generic_message::ParamList {
+            parameter: str_field(&friend.to_string()),
+        }];
+        self.send(&m, true);
     }
 
     fn on_datagram(&mut self, data: &[u8], from: SocketAddr) -> Option<End> {
@@ -1875,6 +1907,13 @@ impl Session<'_> {
                 .filter(|id| *id != me && !id.is_nil())
                 .collect();
             st.nearby_positions = positions;
+        } else if id == TerminateFriendship::ID {
+            // process_terminate_friendship: the other one ended it (LLAvatarTracker::terminateBuddy)
+            let m: TerminateFriendship = pkt.decode()?;
+            let other = m.ex_block.other_id;
+            let mut st = self.shared.state_mut();
+            st.friends.retain(|f| *f != other);
+            st.friends_online.retain(|f| *f != other);
         } else if id == OnlineNotification::ID || id == OfflineNotification::ID {
             let online = id == OnlineNotification::ID;
             let ids: Vec<Uuid> = if online {
