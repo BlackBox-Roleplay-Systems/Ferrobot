@@ -23,6 +23,7 @@ mod neighbours;
 mod objects;
 mod parcels;
 mod profile;
+mod scripts;
 pub(crate) use estate::EstateRequest;
 pub(crate) use objects::ObjectRequest;
 pub(crate) use parcels::ParcelRequest;
@@ -317,6 +318,8 @@ struct Session<'a> {
     property_waits: Vec<(HashSet<u32>, oneshot::Sender<()>)>,
     /// Protected assets being downloaded (TransferRequest).
     transfers: crate::transfer::Transfers,
+    /// Objects' contents and scripts' running states being waited for.
+    scripts: scripts::ScriptWaits,
 }
 
 impl Session<'_> {
@@ -1435,6 +1438,7 @@ impl Session<'_> {
     fn tick(&mut self) -> Option<End> {
         let now = Instant::now();
         self.circuit.tick(&self.sock);
+        self.expire_script_waits();
         if self
             .neighbours
             .tick(&self.sock, now, self.timeouts.region_silence)
@@ -1826,7 +1830,20 @@ impl Session<'_> {
             }
         } else if id == SendXferPacket::ID {
             let m: SendXferPacket = pkt.decode()?;
-            self.on_xfer_packet(&m);
+            if !self.on_task_xfer_packet(&m) {
+                self.on_xfer_packet(&m);
+            }
+        } else if id == ReplyTaskInventory::ID {
+            let m: ReplyTaskInventory = pkt.decode()?;
+            self.on_reply_task_inventory(&m);
+        } else if id == ScriptRunningReply::ID {
+            let m: ScriptRunningReply = pkt.decode()?;
+            self.on_script_running(crate::scripts::ScriptRunning {
+                object: m.script.object_id,
+                item: m.script.item_id,
+                running: m.script.running,
+                ..Default::default()
+            });
         } else if id == RequestXfer::ID {
             let m: RequestXfer = pkt.decode()?;
             self.on_request_xfer(&m);
@@ -1836,6 +1853,7 @@ impl Session<'_> {
         } else if id == AbortXfer::ID {
             let m: AbortXfer = pkt.decode()?;
             if !self.on_abort_terrain_xfer(&m)
+                && !self.on_task_xfer_abort(&m)
                 && self
                     .mute_xfer
                     .as_ref()
@@ -2321,6 +2339,11 @@ impl Session<'_> {
             "ChatterBoxSessionStartReply" => self.on_session_start_reply(&e.body),
             "ChatterBoxInvitation" => self.on_session_invitation(&e.body),
             "ParcelProperties" => self.on_parcel_properties(&e.body),
+            "ScriptRunningReply" => {
+                if let Some(r) = crate::scripts::running_from_llsd(&e.body) {
+                    self.on_script_running(r);
+                }
+            }
             "BulkUpdateInventory" => {
                 let added = inventory::bulk_update_llsd(&e.body, self.login.agent_id);
                 self.on_inventory_added(added);
@@ -2503,6 +2526,7 @@ async fn run(
         property_asks: Default::default(),
         property_waits: Vec::new(),
         transfers: Default::default(),
+        scripts: Default::default(),
         appearance_asked: false,
         created: HashMap::new(),
         udp_uploads: Default::default(),

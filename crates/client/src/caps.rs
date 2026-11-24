@@ -26,8 +26,12 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "ParcelPropertiesUpdate",
     "ReadOfflineMsgs",
     "RemoteParcelRequest",
+    // with it, Tranquillity tells a script's engine in ScriptRunningReply
+    "SetScriptEngine",
     "UpdateAvatarAppearance",
     "UpdateNotecardAgentInventory",
+    "UpdateScriptAgent",
+    "UpdateScriptTask",
     "ViewerAsset",
 ];
 

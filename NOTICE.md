@@ -17,6 +17,8 @@ a Second Life viewer in Rust, GPL-3.0-or-later. They may have been changed since
 | `crates/client/src/circuit.rs` | `crates/aurora-net/src/circuit.rs`, trimmed | `b8cf1f047dd111f71981b500ae8825ef0c1321ed` (2026-11-12) |
 | `crates/client/src/caps.rs` | parts of `crates/aurora-net/src/caps.rs` | `b8cf1f047dd111f71981b500ae8825ef0c1321ed` (2026-11-12) |
 | `crates/client/src/network/mod.rs` | the connect sequence of `crates/aurora-net/src/session.rs` | `b8cf1f047dd111f71981b500ae8825ef0c1321ed` (2026-11-12) |
+| `crates/client/src/scripts.rs` | `upload_body`, `saved_reply` and `save` of `crates/aurora-net/src/scripts.rs`; `parse_task_inventory` (trimmed), `bar_value`, `keyword_value` and `xor_magic` of `crates/aurora-net/src/task_inventory.rs` | `656e520c961ff9c5f04df693fcaa9371dabd48b2` (2026-11-06) |
+| `crates/client/src/network/scripts.rs` | the legacy path of `request_task_inventory` and the `ReplyTaskInventory` xfer of `crates/aurora-net/src/session/object_actions.rs` | `656e520c961ff9c5f04df693fcaa9371dabd48b2` (2026-11-06) |
 | `crates/client/src/network/inventory.rs` (`InventoryRequest::UpdateFolder`, `UpdateItem`) | `UdpEdit::UpdateFolder` and `UdpEdit::UpdateItem` of `crates/aurora-net/src/session/inventory_udp.rs` | `656e520c961ff9c5f04df693fcaa9371dabd48b2` (2026-11-06) |
 | `crates/client/src/network/mod.rs` (`Interaction::RetrieveOfflineIms`) | `request_offline_messages_legacy` of `crates/aurora-net/src/session_offline.rs` | `656e520c961ff9c5f04df693fcaa9371dabd48b2` (2026-11-06) |
 | `crates/client/src/groups.rs` | `crates/aurora-net/src/groups.rs`, without notices, bans and group edits; `create_group_message` | `b8cf1f047dd111f71981b500ae8825ef0c1321ed` (2026-11-12) |

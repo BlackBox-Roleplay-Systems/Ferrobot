@@ -106,6 +106,14 @@ pub(crate) enum InventoryRequest {
         data: Vec<u8>,
         reply: oneshot::Sender<Result<Uuid, String>>,
     },
+    /// A script's source saved: to the inventory (UpdateScriptAgent), or into an object
+    /// (UpdateScriptTask, `task`); `body` is the capability's request.
+    SaveScript {
+        task: bool,
+        body: Box<ferro_llsd::Llsd>,
+        source: Vec<u8>,
+        reply: oneshot::Sender<Result<crate::scripts::ScriptSaved, String>>,
+    },
 }
 
 impl Session<'_> {
@@ -215,6 +223,26 @@ impl Session<'_> {
                 let http = self.http.clone();
                 tokio::spawn(async move {
                     let _ = reply.send(crate::upload::upload(&http, &cap, *upload).await);
+                });
+            }
+            InventoryRequest::SaveScript {
+                task,
+                body,
+                source,
+                reply,
+            } => {
+                let name = if task {
+                    "UpdateScriptTask"
+                } else {
+                    "UpdateScriptAgent"
+                };
+                let Some(cap) = self.caps.get(name).cloned() else {
+                    let _ = reply.send(Err(format!("no {name} capability")));
+                    return;
+                };
+                let http = self.http.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(crate::scripts::save(&http, &cap, *body, source).await);
                 });
             }
             InventoryRequest::UploadNotecard { item, data, reply } => {

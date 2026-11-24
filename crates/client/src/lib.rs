@@ -33,6 +33,7 @@ pub mod outfit;
 pub mod parcels;
 pub mod profile;
 pub mod region_restart;
+pub mod scripts;
 pub mod sound;
 pub mod state;
 pub mod terrain;

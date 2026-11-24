@@ -21,7 +21,7 @@ pub mod inventory;
 pub use groups::{BUILDERS, OFFICERS, OWNERS, SECOND_GROUP, TEST_GROUP, THIRD_GROUP};
 pub use region::{
     MAPPABLE_FRIEND, OBJECT, OBJECT_CHILD, OBJECT_CREATOR, OBJECT_LOCAL_ID, OBJECT_NAME,
-    OBJECT_OWNER, OBJECT_POSITION, SEAT_POSITION, attachment_key, map_tile,
+    OBJECT_OWNER, OBJECT_POSITION, SEAT_POSITION, TASK_SCRIPT, attachment_key, map_tile, task_key,
 };
 mod http;
 mod login;
@@ -511,6 +511,23 @@ pub enum Seen {
     },
     /// RetrieveInstantMessages: the IMs kept while the bot was offline asked for.
     RetrieveInstantMessages,
+    /// A script's source saved (UpdateScriptAgent, or UpdateScriptTask: `task`).
+    ScriptSaved {
+        item: Uuid,
+        task: bool,
+        source: String,
+    },
+    /// An object's contents asked for (RequestTaskInventory).
+    TaskInventory {
+        local_id: u32,
+    },
+    /// A script's running state asked for, set, or a reset (`what`: "get", "run", "stop",
+    /// "reset").
+    Script {
+        what: String,
+        object: Uuid,
+        item: Uuid,
+    },
     GrantRights {
         to: Uuid,
         rights: i32,

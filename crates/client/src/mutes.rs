@@ -118,7 +118,7 @@ impl XferDownload {
         }
         self.next += 1;
         if self.data.len() > MAX_FILE {
-            return Step::Fail("the mute list is too large");
+            return Step::Fail("the file is too large");
         }
         if packet & LAST_PACKET == 0 {
             return Step::Confirm(num);

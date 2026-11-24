@@ -124,6 +124,52 @@ pub async fn handle(
             );
             llsd_reply(&Llsd::Map(m))
         }
+        ("scriptsave" | "scripttasksave", "POST") => {
+            let Ok(v) = from_xml(body) else {
+                return Response::status(400);
+            };
+            let task = name == "scripttasksave";
+            let mut m = Map::new();
+            m.insert("state".into(), "upload".into());
+            m.insert(
+                "uploader".into(),
+                format!(
+                    "http://{}/cap/{n}/{region}/scriptuploader?task={}&item={}",
+                    shared.http_addr,
+                    u8::from(task),
+                    v["item_id"].as_uuid()
+                )
+                .into(),
+            );
+            llsd_reply(&Llsd::Map(m))
+        }
+        ("scriptuploader", "POST") => {
+            // a script saved into an object is compiled: a source with "ERROR" in it fails, as
+            // OpenSim answers (compiled false, the errors); one saved to the inventory is only
+            // stored, its answer without "compiled"
+            let task = query.contains("task=1");
+            let item: uuid::Uuid = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("item="))
+                .and_then(|i| i.parse().ok())
+                .unwrap_or_default();
+            let source = String::from_utf8_lossy(body).into_owned();
+            let failed = source.contains("ERROR");
+            shared.saw(Seen::ScriptSaved { item, task, source });
+            let mut m = Map::new();
+            m.insert("state".into(), "complete".into());
+            m.insert("new_asset".into(), uuid::Uuid::new_v4().into());
+            if task {
+                m.insert("compiled".into(), (!failed).into());
+                let errors: Vec<Llsd> = if failed {
+                    vec!["(3, 9) : ERROR : syntax error".into()]
+                } else {
+                    Vec::new()
+                };
+                m.insert("errors".into(), Llsd::Array(errors));
+            }
+            llsd_reply(&Llsd::Map(m))
+        }
         ("uploader", "POST") => {
             let item: uuid::Uuid = query
                 .strip_prefix("item=")
@@ -355,6 +401,8 @@ fn seed(shared: &Arc<Shared>, n: u32, region: usize, body: &[u8]) -> Response {
         ("FetchInventoryDescendents2", "fetchdescendents"),
         ("FetchInventory2", "fetchitems"),
         ("UpdateNotecardAgentInventory", "notecardsave"),
+        ("UpdateScriptAgent", "scriptsave"),
+        ("UpdateScriptTask", "scripttasksave"),
         ("AgentPreferences", "preferences"),
         ("RemoteParcelRequest", "remoteparcel"),
         ("EstateAccess", "estateaccess"),

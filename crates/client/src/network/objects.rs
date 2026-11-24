@@ -108,6 +108,29 @@ pub(crate) enum ObjectRequest {
         running: bool,
         reply: oneshot::Sender<()>,
     },
+    /// An object's contents (RequestTaskInventory, the file by xfer).
+    TaskInventory {
+        local_id: u32,
+        object: Uuid,
+        reply: oneshot::Sender<Result<Vec<crate::scripts::TaskItem>, String>>,
+    },
+    /// A script's running state (GetScriptRunning).
+    ScriptRunning {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<crate::scripts::ScriptRunning>,
+    },
+    SetScriptRunning {
+        object: Uuid,
+        item: Uuid,
+        running: bool,
+        reply: oneshot::Sender<()>,
+    },
+    ResetScript {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// LLInventoryItem's fields as RezObject, UpdateTaskInventory and RezScript carry them
@@ -313,6 +336,33 @@ impl Session<'_> {
                     object_local_id: local_id,
                 }];
                 self.send(&m, true);
+                let _ = reply.send(());
+            }
+            ObjectRequest::TaskInventory {
+                local_id,
+                object,
+                reply,
+            } => self.request_task_inventory(local_id, object, reply),
+            ObjectRequest::ScriptRunning {
+                object,
+                item,
+                reply,
+            } => self.request_script_running(object, item, reply),
+            ObjectRequest::SetScriptRunning {
+                object,
+                item,
+                running,
+                reply,
+            } => {
+                self.set_script_running(object, item, running);
+                let _ = reply.send(());
+            }
+            ObjectRequest::ResetScript {
+                object,
+                item,
+                reply,
+            } => {
+                self.reset_script(object, item);
                 let _ = reply.send(());
             }
             ObjectRequest::ToTask {

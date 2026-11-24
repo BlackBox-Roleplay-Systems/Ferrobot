@@ -1279,3 +1279,86 @@ async fn items_and_folders_are_renamed_as_the_viewer_renames_them() {
     );
     assert!(matches!(r.logout().await, End::LoggedOut));
 }
+
+#[tokio::test]
+async fn scripts_saved_an_objects_contents_and_a_scripts_state() {
+    use ferro_testgrid::inventory as inv;
+    let r = connect().await;
+    let item = r
+        .client
+        .create_script(inv::ROOT, "Probe script")
+        .await
+        .expect("a new script");
+    assert!(
+        r.grid.count(|s| matches!(
+            s,
+            Seen::CreateInventoryItem { item: i, asset_type: 10, .. } if *i == item
+        )) == 1
+    );
+    // saved to the inventory: stored, not compiled
+    let saved = r
+        .client
+        .save_script(item, "default { state_entry() { llSay(0, \"hi\"); } }")
+        .await
+        .expect("saved");
+    assert_eq!((saved.compiled, saved.errors.len()), (None, 0));
+    assert!(r.grid.count(|s| matches!(
+        s,
+        Seen::ScriptSaved { item: i, task: false, source } if *i == item && source.contains("llSay")
+    )) == 1);
+
+    // an object's contents, by its file
+    let object = ferro_testgrid::task_key(77);
+    let contents = r.client.task_inventory(77, object).await.expect("contents");
+    assert_eq!(contents.len(), 1, "{contents:?}");
+    assert_eq!(contents[0].item_id, ferro_testgrid::TASK_SCRIPT);
+    assert_eq!(
+        (contents[0].name.as_str(), contents[0].asset_type),
+        ("Probe script", 10)
+    );
+    assert!(r.grid.count(|s| matches!(s, Seen::XferConfirmed { .. })) >= 2);
+
+    // saved into the object: compiled, its errors told
+    let script = contents[0].item_id;
+    let bad = r
+        .client
+        .save_task_script(object, script, "ERROR here", true)
+        .await
+        .expect("saved");
+    assert_eq!(bad.compiled, Some(false));
+    assert_eq!(bad.errors, vec!["(3, 9) : ERROR : syntax error".to_owned()]);
+    let good = r
+        .client
+        .save_task_script(object, script, "default {}", true)
+        .await
+        .expect("saved");
+    assert_eq!((good.compiled, good.errors.len()), (Some(true), 0));
+
+    // its state, from the event queue, the engine with it
+    let running = r
+        .client
+        .script_running(object, script)
+        .await
+        .expect("state");
+    assert!(running.running);
+    assert_eq!(running.engine.as_deref(), Some("YEngine"));
+    r.client
+        .set_script_running(object, script, false)
+        .await
+        .expect("stop");
+    r.client.reset_script(object, script).await.expect("reset");
+    assert!(
+        r.grid
+            .wait_until(WAIT, |seen| {
+                let has = |w: &str| {
+                    seen.iter().any(|s| matches!(
+                        s,
+                        Seen::Script { what, object: o, item: i } if what == w && *o == object && *i == script
+                    ))
+                };
+                has("get") && has("stop") && has("reset")
+            })
+            .await
+    );
+    assert!(matches!(r.logout().await, End::LoggedOut));
+}
