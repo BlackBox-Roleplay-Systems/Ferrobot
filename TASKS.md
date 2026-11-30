@@ -630,9 +630,11 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   away and brought back, a texture uploaded and fetched back, all checked after a new login. Run on
   the 1.2 RC rig (2026-11-23): right once the client renamed items as the viewer does (OpenSim
   drops a MoveInventoryItem's new name); "My Outfits" is missing from a new account
+  (Tranquillity adds it since OpenSim-NGC/OpenSim-Tranquillity#537)
 - 🟡 `social`: chat, IMs, a friendship (offered, accepted, ended), an IM sent offline, a teleport
   offer from the neighbour, a notecard given. Run on the 1.2 RC rig (2026-11-23): right but the
-  offline IM, which the rig's region does not keep (no offline message module configured)
+  offline IM, which the rig's region does not keep (no offline message module configured; on SQLite
+  Tranquillity can keep them since OpenSim-NGC/OpenSim-Tranquillity#533)
 - 🟡 The client renames items with UpdateInventoryItem and folders with UpdateInventoryFolder (Aurora's
   inventory_udp.rs), asks whether a new friend is online once a friendship it offered is accepted
   (the viewer's "requestonlinenotification"), drops a friend who ended the friendship
