@@ -45,6 +45,19 @@ pub(crate) enum InventoryRequest {
         parent: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// UpdateInventoryItem: an item's name and description, as given, the rest as it is.
+    UpdateItem {
+        item: Box<InvItem>,
+        reply: oneshot::Sender<()>,
+    },
+    /// UpdateInventoryFolder: a folder's name (with its parent and type, kept as they are).
+    UpdateFolder {
+        folder: Uuid,
+        parent: Uuid,
+        type_default: i8,
+        name: String,
+        reply: oneshot::Sender<()>,
+    },
     /// CreateInventoryItem, answered by UpdateCreateInventoryItem with the new item's key. With a
     /// `transaction`, the item is made from the asset uploaded under it (UploadUdp); a wearable's
     /// type goes in `wearable_type`, which the region keeps in the item's flags.
@@ -92,6 +105,14 @@ pub(crate) enum InventoryRequest {
         item: Uuid,
         data: Vec<u8>,
         reply: oneshot::Sender<Result<Uuid, String>>,
+    },
+    /// A script's source saved: to the inventory (UpdateScriptAgent), or into an object
+    /// (UpdateScriptTask, `task`); `body` is the capability's request.
+    SaveScript {
+        task: bool,
+        body: Box<ferro_llsd::Llsd>,
+        source: Vec<u8>,
+        reply: oneshot::Sender<Result<crate::scripts::ScriptSaved, String>>,
     },
 }
 
@@ -204,6 +225,26 @@ impl Session<'_> {
                     let _ = reply.send(crate::upload::upload(&http, &cap, *upload).await);
                 });
             }
+            InventoryRequest::SaveScript {
+                task,
+                body,
+                source,
+                reply,
+            } => {
+                let name = if task {
+                    "UpdateScriptTask"
+                } else {
+                    "UpdateScriptAgent"
+                };
+                let Some(cap) = self.caps.get(name).cloned() else {
+                    let _ = reply.send(Err(format!("no {name} capability")));
+                    return;
+                };
+                let http = self.http.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(crate::scripts::save(&http, &cap, *body, source).await);
+                });
+            }
             InventoryRequest::UploadNotecard { item, data, reply } => {
                 let Some(cap) = self.caps.get("UpdateNotecardAgentInventory").cloned() else {
                     let _ = reply.send(Err("no UpdateNotecardAgentInventory capability".into()));
@@ -310,6 +351,63 @@ impl Session<'_> {
                 m.inventory_data = vec![move_inventory_folder::InventoryData {
                     folder_id: folder,
                     parent_id: parent,
+                }];
+                self.send(&m, true);
+                let _ = reply.send(());
+            }
+            InventoryRequest::UpdateItem { item, reply } => {
+                // LLViewerInventoryItem::updateServer on a grid without AIS, as the viewer
+                // renames an item (Aurora's session/inventory_udp.rs, UdpEdit::UpdateItem).
+                // OpenSim drops the NewName of a MoveInventoryItem (XInventoryService.MoveItems)
+                let i = &*item;
+                let mut m = UpdateInventoryItem::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                m.agent_data.transaction_id = Uuid::new_v4();
+                m.inventory_data = vec![update_inventory_item::InventoryData {
+                    item_id: i.id,
+                    folder_id: i.parent,
+                    callback_id: 0,
+                    creator_id: i.creator,
+                    owner_id: i.owner,
+                    group_id: i.group_id,
+                    base_mask: i.base_mask,
+                    owner_mask: i.owner_mask,
+                    group_mask: i.group_mask,
+                    everyone_mask: i.everyone_mask,
+                    next_owner_mask: i.next_owner_mask,
+                    group_owned: i.group_owned,
+                    transaction_id: Uuid::nil(),
+                    type_: i.asset_type as i8,
+                    inv_type: i.inv_type as i8,
+                    flags: i.flags,
+                    sale_type: i.sale_type,
+                    sale_price: i.sale_price,
+                    name: str_field(&i.name),
+                    description: str_field(&i.desc),
+                    creation_date: i.created_at as i32,
+                    crc: inventory::checksum_in_folder(i, i.parent),
+                }];
+                self.send(&m, true);
+                let _ = reply.send(());
+            }
+            InventoryRequest::UpdateFolder {
+                folder,
+                parent,
+                type_default,
+                name,
+                reply,
+            } => {
+                // LLViewerInventoryCategory::updateServer on a grid without AIS (Aurora's
+                // session/inventory_udp.rs, UdpEdit::UpdateFolder)
+                let mut m = UpdateInventoryFolder::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                m.folder_data = vec![update_inventory_folder::FolderData {
+                    folder_id: folder,
+                    parent_id: parent,
+                    type_: type_default,
+                    name: str_field(&name),
                 }];
                 self.send(&m, true);
                 let _ = reply.send(());

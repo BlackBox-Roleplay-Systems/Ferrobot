@@ -1313,10 +1313,69 @@ impl Region {
             r.mute_data.agent_id = self.shared.agent_id;
             r.mute_data.filename = str_field("mutes.list");
             self.send(from, &r, true);
+        } else if id == RequestTaskInventory::ID {
+            if let Ok(m) = pkt.decode::<RequestTaskInventory>() {
+                // the file to fetch by xfer, as OpenSim names it
+                let local_id = m.inventory_data.local_id;
+                let mut r = ReplyTaskInventory::default();
+                r.inventory_data.task_id = task_key(local_id);
+                r.inventory_data.serial = 1;
+                r.inventory_data.filename = str_field(&format!("inventory_{local_id}.tmp"));
+                self.send(from, &r, true);
+                self.shared.saw(Seen::TaskInventory { local_id });
+            }
+        } else if id == GetScriptRunning::ID {
+            if let Ok(m) = pkt.decode::<GetScriptRunning>() {
+                let (object, item) = (m.script.object_id, m.script.item_id);
+                self.shared.saw(Seen::Script {
+                    what: "get".into(),
+                    object,
+                    item,
+                });
+                // Tranquillity answers on the event queue, the engine with it
+                if let Some(n) = self.clients.get(&from).map(|c| c.n) {
+                    let mut s = ferro_llsd::Map::new();
+                    s.insert("ObjectID".into(), object.into());
+                    s.insert("ItemID".into(), item.into());
+                    s.insert("Running".into(), true.into());
+                    s.insert("Mono".into(), true.into());
+                    s.insert("Engine".into(), "YEngine".into());
+                    s.insert("EngineChoice".into(), "".into());
+                    let mut body = ferro_llsd::Map::new();
+                    body.insert(
+                        "Script".into(),
+                        ferro_llsd::Llsd::Array(vec![ferro_llsd::Llsd::Map(s)]),
+                    );
+                    self.shared
+                        .queue_event(n, "ScriptRunningReply", ferro_llsd::Llsd::Map(body));
+                }
+            }
+        } else if id == SetScriptRunning::ID {
+            if let Ok(m) = pkt.decode::<SetScriptRunning>() {
+                self.shared.saw(Seen::Script {
+                    what: if m.script.running { "run" } else { "stop" }.into(),
+                    object: m.script.object_id,
+                    item: m.script.item_id,
+                });
+            }
+        } else if id == ScriptReset::ID {
+            if let Ok(m) = pkt.decode::<ScriptReset>() {
+                self.shared.saw(Seen::Script {
+                    what: "reset".into(),
+                    object: m.script.object_id,
+                    item: m.script.item_id,
+                });
+            }
         } else if id == RequestXfer::ID {
             if let Ok(m) = pkt.decode::<RequestXfer>() {
-                // the mute list's file, in two packets: its size first, the last one marked
-                let file = mute_file();
+                // the mute list's file, or an object's contents, in two packets: its size
+                // first, the last one marked
+                let name = field_str(&m.xfer_id.filename);
+                let file = if name.starts_with("inventory_") {
+                    task_file()
+                } else {
+                    mute_file()
+                };
                 let (a, b) = file.split_at(file.len() / 2);
                 let mut first = (file.len() as i32).to_le_bytes().to_vec();
                 first.extend_from_slice(a);
@@ -1392,6 +1451,17 @@ impl Region {
                     self.avatar_moved(from, to);
                 }
                 self.shared.saw(Seen::AutoPilot { params });
+            } else if method == "requestonlinenotification" {
+                // FriendsModule: each friend online is told (here, every one asked about)
+                let friends: Vec<Uuid> = params.iter().filter_map(|p| p.parse().ok()).collect();
+                let n = OnlineNotification {
+                    agent_block: friends
+                        .iter()
+                        .map(|f| online_notification::AgentBlock { agent_id: *f })
+                        .collect(),
+                };
+                self.send(from, &n, true);
+                self.shared.saw(Seen::OnlineNotificationRequest { friends });
             }
         } else if id == MoneyBalanceRequest::ID {
             self.balance(from);
@@ -1406,6 +1476,8 @@ impl Region {
                 });
                 self.balance(from);
             }
+        } else if id == RetrieveInstantMessages::ID {
+            self.shared.saw(Seen::RetrieveInstantMessages);
         } else if id == TerminateFriendship::ID {
             if let Ok(m) = pkt.decode::<TerminateFriendship>() {
                 self.shared.saw(Seen::EndFriendship {
@@ -1504,6 +1576,46 @@ impl Region {
                     }
                     self.shared.saw(Seen::MoveInventoryItem {
                         item: d.item_id,
+                        folder: d.folder_id,
+                        name,
+                    });
+                }
+            }
+        } else if id == UpdateInventoryItem::ID {
+            if let Ok(m) = pkt.decode::<UpdateInventoryItem>() {
+                for d in &m.inventory_data {
+                    let name = field_str(&d.name);
+                    if let Some(i) = self
+                        .shared
+                        .state()
+                        .inventory
+                        .items
+                        .iter_mut()
+                        .find(|i| i.id == d.item_id)
+                    {
+                        i.name = name.clone();
+                    }
+                    self.shared.saw(Seen::UpdateInventoryItem {
+                        item: d.item_id,
+                        name,
+                    });
+                }
+            }
+        } else if id == UpdateInventoryFolder::ID {
+            if let Ok(m) = pkt.decode::<UpdateInventoryFolder>() {
+                for d in &m.folder_data {
+                    let name = field_str(&d.name);
+                    if let Some(f) = self
+                        .shared
+                        .state()
+                        .inventory
+                        .folders
+                        .iter_mut()
+                        .find(|f| f.id == d.folder_id)
+                    {
+                        f.name = name.clone();
+                    }
+                    self.shared.saw(Seen::UpdateInventoryFolder {
                         folder: d.folder_id,
                         name,
                     });
@@ -2099,6 +2211,12 @@ impl Region {
                 c.message = str_field(&text);
                 self.send(to, &m, false);
             }
+            RegionCommand::TerminateFriendship { other } => {
+                let mut m = TerminateFriendship::default();
+                m.agent_data.agent_id = self.shared.agent_id;
+                m.ex_block.other_id = other;
+                self.send(to, &m, true);
+            }
             RegionCommand::Im { from, text } => {
                 let mut m = ImprovedInstantMessage::default();
                 m.agent_data.agent_id = Uuid::new_v4();
@@ -2473,6 +2591,32 @@ pub fn map_tile(x: u32, y: u32) -> Uuid {
 }
 
 /// The bot's mute list file (LLMuteList's format: type, key, name|flags).
+/// The key of the object of this local id, as the test grid's object contents give it.
+pub fn task_key(local_id: u32) -> Uuid {
+    Uuid::from_u128(0x7a5c_0000_0000 + u128::from(local_id))
+}
+
+/// The script every object holds, in its contents file.
+pub const TASK_SCRIPT: Uuid = Uuid::from_u128(0x5c41_0001);
+
+/// An object's contents file, as OpenSim writes it (SceneObjectPartInventory, the legacy
+/// format): its folder, then one script.
+pub fn task_file() -> Vec<u8> {
+    format!(
+        "\tinv_object\t0\n\t{{\n\t\tobj_id\t{}\n\t\tparent_id\t{}\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}}\n\
+         \tinv_item\t0\n\t{{\n\t\titem_id\t{TASK_SCRIPT}\n\t\tparent_id\t{}\n\
+         \tpermissions 0\n\t{{\n\t\tbase_mask\t7fffffff\n\t\towner_id\t{}\n\t}}\n\
+         \t\tasset_id\t{}\n\t\ttype\tlsltext\n\t\tinv_type\tscript\n\t\tflags\t00000000\n\
+         \t\tname\tProbe script|\n\t\tdesc\t|\n\t\tcreation_date\t1600000000\n\t}}\n",
+        Uuid::from_u128(0x7a5c_ffff),
+        Uuid::nil(),
+        Uuid::from_u128(0x7a5c_ffff),
+        Uuid::from_u128(0x5eed_0001),
+        Uuid::from_u128(0x5c41_00a5),
+    )
+    .into_bytes()
+}
+
 pub fn mute_file() -> Vec<u8> {
     format!(
         "1 {} Some Resident|0\n2 {} Noisy Box|3\n0 {} Spammer|\n",

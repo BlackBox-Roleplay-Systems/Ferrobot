@@ -14,14 +14,19 @@ ferro-probe: teleports and crossings against real regions, timed and judged
   --scenarios LIST      comma-separated: all (local, near, far, cross), local, near, far, cross,
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
-                        hg-content (all)
+                        hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
+                        social, scripts (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
   --stagger MS          milliseconds between the bots' logins (250); 0 logs them in at once
   --remote-admin-password-file FILE
                         the grid's RemoteAdmin password (OpenSim, at the login address): creates
-                        the other bots' accounts, restarts regions (the restart scenario)
+                        the other bots' accounts and the partner's (group-admin, social),
+                        restarts regions (restart, objects), kicks (kick)
+  --remote-admin-uri URI
+                        where RemoteAdmin answers (the login address): on a grid the login
+                        address is the grid's, so name a region server's here
   --home REGION         where the bot starts and comes back to (Alpha)
   --near REGION         the home region's neighbour to the east (Beta)
   --far REGION          a region far from home (Gamma)
@@ -56,6 +61,8 @@ pub struct Options {
     pub bots: u32,
     pub stagger: u64,
     pub admin_password_file: Option<PathBuf>,
+    /// RemoteAdmin's address, when it is not the login address (a grid's region server).
+    pub admin_uri: Option<String>,
     pub land_at: (f32, f32),
     pub login_wait: u64,
     /// The hypergrid scenario's region of another grid, `host:port:Region`.
@@ -119,6 +126,18 @@ pub enum Scenario {
     /// accepted, a plain member can neither eject nor promote, a role given and taken back, an
     /// ejection.
     GroupAdmin,
+    /// The bot's objects: a box made, moved, taken, rezzed again, deleted, worn and taken off,
+    /// and one kept through a restart of the home region (RemoteAdmin).
+    Objects,
+    /// The bot's inventory: the system folders, folders and items made, moved, renamed, thrown
+    /// away and brought back, a notecard and a texture, all still there after a new login.
+    Inventory,
+    /// Two avatars: local chat, IMs (one sent while the partner is offline), a friendship, a
+    /// teleport offer, a notecard given.
+    Social,
+    /// A script saved, put into a box, run, touched, a dialog answered, stopped, started,
+    /// reset, saved again in the box, and a compile error reported.
+    Scripts,
 }
 
 impl Scenario {
@@ -151,6 +170,10 @@ impl Scenario {
             "bom" => vec![Scenario::Bom],
             "groups" => vec![Scenario::Groups],
             "group-admin" => vec![Scenario::GroupAdmin],
+            "objects" => vec![Scenario::Objects],
+            "inventory" => vec![Scenario::Inventory],
+            "social" => vec![Scenario::Social],
+            "scripts" => vec![Scenario::Scripts],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
@@ -173,6 +196,7 @@ impl Options {
             bots: 1,
             stagger: 250,
             admin_password_file: None,
+            admin_uri: None,
             land_at: (16.0, 16.0),
             login_wait: 150,
             hg_region: None,
@@ -221,6 +245,7 @@ impl Options {
                         .map_err(|_| "--stagger: a number of milliseconds")?
                 }
                 "--remote-admin-password-file" => o.admin_password_file = Some(value()?.into()),
+                "--remote-admin-uri" => o.admin_uri = Some(value()?),
                 "--land-at" => {
                     let v = value()?;
                     o.land_at = parse_land_at(&v)
@@ -265,6 +290,17 @@ impl Options {
         }
         if o.bots > 1 && o.scenarios.contains(&Scenario::Restart) {
             return Err("--scenarios restart runs with one bot".into());
+        }
+        // objects restarts the home region; social makes the partner's account
+        for (sc, name) in [(Scenario::Objects, "objects"), (Scenario::Social, "social")] {
+            if o.scenarios.contains(&sc) && o.admin_password_file.is_none() {
+                return Err(format!(
+                    "--scenarios {name} needs --remote-admin-password-file"
+                ));
+            }
+        }
+        if o.bots > 1 && o.scenarios.contains(&Scenario::Objects) {
+            return Err("--scenarios objects runs with one bot".into());
         }
         if (o.scenarios.contains(&Scenario::Hypergrid)
             || o.scenarios.contains(&Scenario::HgContent))
@@ -410,6 +446,22 @@ mod tests {
     }
 
     #[test]
+    fn remote_admin_elsewhere() {
+        let o = parse(&[
+            "--user",
+            "u",
+            "--password-file",
+            "pw",
+            "--remote-admin-password-file",
+            "ra",
+            "--remote-admin-uri",
+            "http://127.0.0.1:9810/",
+        ])
+        .expect("options");
+        assert_eq!(o.admin_uri.as_deref(), Some("http://127.0.0.1:9810/"));
+    }
+
+    #[test]
     fn bots_and_restarts() {
         let o = parse(&[
             "--user",
@@ -424,6 +476,7 @@ mod tests {
         .expect("options");
         assert_eq!(o.bots, 4);
         assert_eq!(o.admin_password_file, Some(PathBuf::from("ra")));
+        assert_eq!(o.admin_uri, None);
         let base = ["--user", "u", "--password-file", "pw"];
         let with = |more: &[&str]| parse(&[&base[..], more].concat());
         assert!(with(&["--bots", "0"]).is_err());
@@ -450,6 +503,48 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn the_content_scenarios() {
+        let base = ["--user", "u", "--password-file", "pw"];
+        let with = |more: &[&str]| parse(&[&base[..], more].concat());
+        let ra = ["--remote-admin-password-file", "ra"];
+        let o = with(
+            &[
+                &["--scenarios", "objects,inventory,social,scripts"][..],
+                &ra,
+            ]
+            .concat(),
+        )
+        .expect("options");
+        assert_eq!(
+            o.scenarios,
+            vec![
+                Scenario::Objects,
+                Scenario::Inventory,
+                Scenario::Social,
+                Scenario::Scripts
+            ]
+        );
+        assert!(with(&["--scenarios", "scripts"]).is_ok());
+        assert!(
+            with(&["--scenarios", "inventory"]).is_ok(),
+            "no RemoteAdmin needed"
+        );
+        assert!(
+            with(&["--scenarios", "objects"]).is_err(),
+            "the restart needs RemoteAdmin"
+        );
+        assert!(
+            with(&["--scenarios", "social"]).is_err(),
+            "the partner's account needs RemoteAdmin"
+        );
+        assert!(
+            with(&[&["--scenarios", "objects", "--bots", "2"][..], &ra].concat()).is_err(),
+            "restarts with one bot"
+        );
+        assert!(with(&[&["--scenarios", "social", "--bots", "2"][..], &ra].concat()).is_ok());
     }
 
     #[test]

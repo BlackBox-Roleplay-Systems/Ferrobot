@@ -36,6 +36,9 @@ crates/
                            and names, from ObjectProperties, asked at Area Search's pace (from Aurora)
     src/transfer.rs        protected asset downloads (TransferRequest) and notecard text (from Aurora)
     src/mutes.rs           the mute list: its download by xfer and its file (from Aurora)
+    src/scripts.rs         scripts: sources saved and compiled (UpdateScriptAgent, UpdateScriptTask),
+                           an object's contents, a script's running state (from Aurora);
+                           network/scripts.rs sends and reads them
     src/parcels.rs         a parcel's record (ParcelProperties) and its update (from Aurora)
     src/estate.rs          the estate's info, access lists and changes (from Aurora)
     src/terrain.rs         a terrain RAW file and its upload by xfer (from Aurora)
@@ -79,6 +82,12 @@ crates/
                            a seated crossing
     src/scenarios/land.rs  the land scenarios: divide, join, terraform, as owner, as visitor, faults
     src/scenarios/hg_content.rs  content made on another grid (Hypergrid), used back home
+    src/scenarios/objects.rs  the bot's objects: made, moved, taken, rezzed, deleted, worn, kept
+                           through a restart
+    src/scenarios/inventory.rs  folders and items made and changed, a texture, a new login
+    src/scenarios/social.rs  two avatars: chat, IMs, friendship, a teleport offer, a gift
+    src/scenarios/scripts.rs  a script saved, put in a box, run, touched, a dialog, stop, start,
+                           reset, a compile error
     src/admin.rs           OpenSim's RemoteAdmin: accounts for the bots, region restarts
     src/judge.rs           a teleport's verdict, from where the avatar is afterwards
     src/report.rs          one JSON line per step, the table

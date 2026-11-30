@@ -42,7 +42,9 @@ async fn main() -> ExitCode {
         Some(file) => match secret(file, "--remote-admin-password-file") {
             Some(pw) => Some(Arc::new(admin::Admin::new(
                 http.clone(),
-                opts.login_uri.clone(),
+                opts.admin_uri
+                    .clone()
+                    .unwrap_or_else(|| opts.login_uri.clone()),
                 pw,
             ))),
             None => return ExitCode::from(2),

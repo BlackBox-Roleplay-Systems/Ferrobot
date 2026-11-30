@@ -21,7 +21,7 @@ pub mod inventory;
 pub use groups::{BUILDERS, OFFICERS, OWNERS, SECOND_GROUP, TEST_GROUP, THIRD_GROUP};
 pub use region::{
     MAPPABLE_FRIEND, OBJECT, OBJECT_CHILD, OBJECT_CREATOR, OBJECT_LOCAL_ID, OBJECT_NAME,
-    OBJECT_OWNER, OBJECT_POSITION, SEAT_POSITION, attachment_key, map_tile,
+    OBJECT_OWNER, OBJECT_POSITION, SEAT_POSITION, TASK_SCRIPT, attachment_key, map_tile, task_key,
 };
 mod http;
 mod login;
@@ -344,6 +344,16 @@ pub enum Seen {
         folder: Uuid,
         parent: Uuid,
     },
+    /// An item sent back changed (UpdateInventoryItem): a rename, as the viewer does one.
+    UpdateInventoryItem {
+        item: Uuid,
+        name: String,
+    },
+    /// A folder renamed (UpdateInventoryFolder).
+    UpdateInventoryFolder {
+        folder: Uuid,
+        name: String,
+    },
     /// The control flags of the agent updates changed (fly, stand up, sit on the ground, stop).
     Controls {
         flags: u32,
@@ -493,6 +503,30 @@ pub enum Seen {
     },
     EndFriendship {
         other: Uuid,
+    },
+    /// GenericMessage "requestonlinenotification": whether these friends are online (the region
+    /// answers each with an OnlineNotification).
+    OnlineNotificationRequest {
+        friends: Vec<Uuid>,
+    },
+    /// RetrieveInstantMessages: the IMs kept while the bot was offline asked for.
+    RetrieveInstantMessages,
+    /// A script's source saved (UpdateScriptAgent, or UpdateScriptTask: `task`).
+    ScriptSaved {
+        item: Uuid,
+        task: bool,
+        source: String,
+    },
+    /// An object's contents asked for (RequestTaskInventory).
+    TaskInventory {
+        local_id: u32,
+    },
+    /// A script's running state asked for, set, or a reset (`what`: "get", "run", "stop",
+    /// "reset").
+    Script {
+        what: String,
+        object: Uuid,
+        item: Uuid,
     },
     GrantRights {
         to: Uuid,
@@ -698,6 +732,10 @@ impl Shared {
 /// What a test asks a region to send to the bot.
 #[derive(Debug)]
 enum RegionCommand {
+    /// A friend ended the friendship (TerminateFriendship).
+    TerminateFriendship {
+        other: Uuid,
+    },
     Say {
         from: String,
         text: String,
@@ -1034,6 +1072,16 @@ impl TestGrid {
             bucket,
         });
         session
+    }
+
+    /// A resident accepts the friendship the bot offered (IM_FRIENDSHIP_ACCEPTED).
+    pub fn accept_bot_friendship(&self, from: &Resident) {
+        self.offer(from, None, 39, &from.id.to_string(), Vec::new());
+    }
+
+    /// A friend of the bot's ends the friendship (TerminateFriendship).
+    pub fn end_friendship_with(&self, from: &Resident) {
+        self.command(RegionCommand::TerminateFriendship { other: from.id });
     }
 
     /// A resident offers the bot friendship (IM_FRIENDSHIP_OFFERED). Returns its transaction.

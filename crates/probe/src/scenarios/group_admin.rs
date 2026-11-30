@@ -58,13 +58,13 @@ impl Probe {
     }
 
     /// The partner's account: the bot's first name, its last name with "Partner" after it.
-    fn partner_name(&self) -> Option<String> {
+    pub(super) fn partner_name(&self) -> Option<String> {
         let (first, last) = self.user.split_once(' ')?;
         Some(format!("{first} {last}Partner"))
     }
 
     /// Make the account through RemoteAdmin when it is missing; without RemoteAdmin, assume it is there.
-    async fn ensure_account(&self, name: &str) -> Result<(), String> {
+    pub(super) async fn ensure_account(&self, name: &str) -> Result<(), String> {
         let Some(admin) = self.admin.as_ref() else {
             return Ok(());
         };

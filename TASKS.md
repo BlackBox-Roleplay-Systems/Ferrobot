@@ -623,6 +623,31 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   a member ejected through another region server kept the group in their viewer
 - 🟡 The client's group settings: `group_profile` (GroupProfileRequest), `group_update`
   (UpdateGroupInfo), `group_role_update` (GroupRoleUpdate, the whole role)
+- 🟡 `objects`: a box made, moved, taken (Objects folder), rezzed again, deleted (a copy in the
+  Trash), worn (left hand, the region's choice) and taken off, and a box kept through a restart of
+  the home region. Run on the Tranquillity 1.2 RC rig (2026-11-23): every step right
+- 🟡 `inventory`: system folders, a folder made, renamed and moved, notecards moved, renamed, thrown
+  away and brought back, a texture uploaded and fetched back, all checked after a new login. Run on
+  the 1.2 RC rig (2026-11-23): right once the client renamed items as the viewer does (OpenSim
+  drops a MoveInventoryItem's new name); "My Outfits" is missing from a new account
+  (Tranquillity adds it since OpenSim-NGC/OpenSim-Tranquillity#537)
+- 🟡 `social`: chat, IMs, a friendship (offered, accepted, ended), an IM sent offline, a teleport
+  offer from the neighbour, a notecard given. Run on the 1.2 RC rig (2026-11-23): right but the
+  offline IM, which the rig's region does not keep (no offline message module configured; on SQLite
+  Tranquillity can keep them since OpenSim-NGC/OpenSim-Tranquillity#533)
+- 🟡 The client renames items with UpdateInventoryItem and folders with UpdateInventoryFolder (Aurora's
+  inventory_udp.rs), asks whether a new friend is online once a friendship it offered is accepted
+  (the viewer's "requestonlinenotification"), drops a friend who ended the friendship
+  (TerminateFriendship), and asks for offline IMs (RetrieveInstantMessages, Aurora's
+  session_offline.rs; not yet the ReadOfflineMsgs capability); tested on the test grid
+- 🟡 `scripts`: a script saved in the inventory and put into a box, read back from the box's contents,
+  run, touched, a dialog answered, stopped, started, reset, saved again inside the box, a compile
+  error reported. Run on the 1.2 RC rig (2026-11-23): every step right, the engine InWorldz.Phlox
+- 🟡 The client's scripts (`scripts.rs`, Aurora's scripts.rs and task_inventory.rs): `create_script`,
+  `save_script` (UpdateScriptAgent), `save_task_script` (UpdateScriptTask, the compile result),
+  `task_inventory` (RequestTaskInventory, the file by xfer; not yet the RequestTaskInventory
+  capability), `script_running` (with the engine Tranquillity names), `set_script_running`,
+  `reset_script`; tested on the test grid. Not yet: SecondBot commands on them
 - ⬜ The client sometimes reads a packet seconds late in the first seconds after a login: a
   KickUser the region sent at once ended the session 8 s later. Find what holds the session loop
 - ⬜ More land: a terraform kept to a parcel with a selection off the 4 m grid (it edits the next

@@ -23,6 +23,7 @@ mod neighbours;
 mod objects;
 mod parcels;
 mod profile;
+mod scripts;
 pub(crate) use estate::EstateRequest;
 pub(crate) use objects::ObjectRequest;
 pub(crate) use parcels::ParcelRequest;
@@ -317,6 +318,8 @@ struct Session<'a> {
     property_waits: Vec<(HashSet<u32>, oneshot::Sender<()>)>,
     /// Protected assets being downloaded (TransferRequest).
     transfers: crate::transfer::Transfers,
+    /// Objects' contents and scripts' running states being waited for.
+    scripts: scripts::ScriptWaits,
 }
 
 impl Session<'_> {
@@ -601,6 +604,13 @@ impl Session<'_> {
                 self.send(&m, true);
             }
             Interaction::RequestMuteList => self.request_mute_list(),
+            Interaction::RetrieveOfflineIms => {
+                // LLIMProcessing::requestOfflineMessagesLegacy (Aurora's session_offline.rs)
+                let mut m = RetrieveInstantMessages::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                self.send(&m, true);
+            }
             Interaction::Animate { anims } => {
                 let mut m = AgentAnimation::default();
                 m.agent_data.agent_id = agent;
@@ -1428,6 +1438,7 @@ impl Session<'_> {
     fn tick(&mut self) -> Option<End> {
         let now = Instant::now();
         self.circuit.tick(&self.sock);
+        self.expire_script_waits();
         if self
             .neighbours
             .tick(&self.sock, now, self.timeouts.region_silence)
@@ -1545,7 +1556,32 @@ impl Session<'_> {
             binary_bucket: b.binary_bucket,
         };
         self.on_session_message(&im);
+        if im.dialog == crate::events::dialog::FRIENDSHIP_ACCEPTED && !im.offline {
+            self.on_friendship_accepted(im.from_agent_id);
+        }
         self.shared.emit(Event::InstantMessage(im));
+    }
+
+    /// A friendship the bot offered was accepted: the new friend joins the list, and the region
+    /// is asked whether they are online, as LLIMProcessing::processNewMessage does for
+    /// IM_FRIENDSHIP_ACCEPTED (formFriendship, then the GenericMessage
+    /// "requestonlinenotification"): the region sends no OnlineNotification to the offerer by
+    /// itself (OpenSim's FriendsModule.AddFriendship sends one to the one who accepted only).
+    fn on_friendship_accepted(&mut self, friend: Uuid) {
+        {
+            let mut st = self.shared.state_mut();
+            if !st.friends.contains(&friend) {
+                st.friends.push(friend);
+            }
+        }
+        let mut m = GenericMessage::default();
+        m.agent_data.agent_id = self.login.agent_id;
+        m.agent_data.session_id = self.login.session_id;
+        m.method_data.method = str_field("requestonlinenotification");
+        m.param_list = vec![generic_message::ParamList {
+            parameter: str_field(&friend.to_string()),
+        }];
+        self.send(&m, true);
     }
 
     fn on_datagram(&mut self, data: &[u8], from: SocketAddr) -> Option<End> {
@@ -1794,7 +1830,20 @@ impl Session<'_> {
             }
         } else if id == SendXferPacket::ID {
             let m: SendXferPacket = pkt.decode()?;
-            self.on_xfer_packet(&m);
+            if !self.on_task_xfer_packet(&m) {
+                self.on_xfer_packet(&m);
+            }
+        } else if id == ReplyTaskInventory::ID {
+            let m: ReplyTaskInventory = pkt.decode()?;
+            self.on_reply_task_inventory(&m);
+        } else if id == ScriptRunningReply::ID {
+            let m: ScriptRunningReply = pkt.decode()?;
+            self.on_script_running(crate::scripts::ScriptRunning {
+                object: m.script.object_id,
+                item: m.script.item_id,
+                running: m.script.running,
+                ..Default::default()
+            });
         } else if id == RequestXfer::ID {
             let m: RequestXfer = pkt.decode()?;
             self.on_request_xfer(&m);
@@ -1804,6 +1853,7 @@ impl Session<'_> {
         } else if id == AbortXfer::ID {
             let m: AbortXfer = pkt.decode()?;
             if !self.on_abort_terrain_xfer(&m)
+                && !self.on_task_xfer_abort(&m)
                 && self
                     .mute_xfer
                     .as_ref()
@@ -1875,6 +1925,13 @@ impl Session<'_> {
                 .filter(|id| *id != me && !id.is_nil())
                 .collect();
             st.nearby_positions = positions;
+        } else if id == TerminateFriendship::ID {
+            // process_terminate_friendship: the other one ended it (LLAvatarTracker::terminateBuddy)
+            let m: TerminateFriendship = pkt.decode()?;
+            let other = m.ex_block.other_id;
+            let mut st = self.shared.state_mut();
+            st.friends.retain(|f| *f != other);
+            st.friends_online.retain(|f| *f != other);
         } else if id == OnlineNotification::ID || id == OfflineNotification::ID {
             let online = id == OnlineNotification::ID;
             let ids: Vec<Uuid> = if online {
@@ -2282,6 +2339,11 @@ impl Session<'_> {
             "ChatterBoxSessionStartReply" => self.on_session_start_reply(&e.body),
             "ChatterBoxInvitation" => self.on_session_invitation(&e.body),
             "ParcelProperties" => self.on_parcel_properties(&e.body),
+            "ScriptRunningReply" => {
+                if let Some(r) = crate::scripts::running_from_llsd(&e.body) {
+                    self.on_script_running(r);
+                }
+            }
             "BulkUpdateInventory" => {
                 let added = inventory::bulk_update_llsd(&e.body, self.login.agent_id);
                 self.on_inventory_added(added);
@@ -2464,6 +2526,7 @@ async fn run(
         property_asks: Default::default(),
         property_waits: Vec::new(),
         transfers: Default::default(),
+        scripts: Default::default(),
         appearance_asked: false,
         created: HashMap::new(),
         udp_uploads: Default::default(),

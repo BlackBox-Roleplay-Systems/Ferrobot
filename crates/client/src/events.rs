@@ -130,6 +130,7 @@ pub mod dialog {
     pub const INVENTORY_OFFERED: u8 = 4;
     pub const GROUP_NOTICE: u8 = 32;
     pub const FRIENDSHIP_OFFERED: u8 = 38;
+    pub const FRIENDSHIP_ACCEPTED: u8 = 39;
     pub const INVENTORY_ACCEPTED: u8 = 5;
     pub const INVENTORY_DECLINED: u8 = 6;
     pub const TASK_INVENTORY_OFFERED: u8 = 9;

@@ -14,7 +14,7 @@ use uuid::Uuid;
 const SETTLE: Duration = Duration::from_secs(5);
 
 /// Every item in the bot's inventory, by id (the folders fetched a few at a time).
-async fn all_items(client: &Client) -> HashMap<Uuid, InvItem> {
+pub(super) async fn all_items(client: &Client) -> HashMap<Uuid, InvItem> {
     let mut items = HashMap::new();
     let mut todo = vec![client.inventory_root()];
     while !todo.is_empty() {
