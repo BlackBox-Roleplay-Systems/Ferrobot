@@ -123,7 +123,7 @@ fn message_json(st: &State, m: &Posted) -> Value {
     let mut v = json!({
         "id": m.id.to_string(), "channel_id": m.channel.to_string(),
         "author": user(m.author, &name_of(st, m.author), m.author == BOT),
-        "content": m.content, "timestamp": "2026-11-13T00:00:00.000000+00:00",
+        "content": m.content, "timestamp": now_timestamp(),
         "edited_timestamp": null, "tts": m.tts, "mention_everyone": false, "mentions": [],
         "mention_roles": [], "mention_channels": [], "attachments": [], "embeds": [],
         "reactions": [], "pinned": false, "type": 0, "components": [], "sticker_items": [],
@@ -643,4 +643,48 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The time now as Discord writes a message's timestamp (`2026-11-13T00:00:00.000000+00:00`).
+/// A fixed date made the messages age past the two weeks that bulk deletion allows.
+fn now_timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let (y, m, d) = civil_from_days(days as i64);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000000+00:00",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// The proleptic Gregorian date of a day count since 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::civil_from_days;
+
+    #[test]
+    fn days_since_the_epoch_give_the_calendar_date() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(20_406), (2025, 11, 14));
+        assert_eq!(civil_from_days(20_771), (2026, 11, 14));
+    }
 }
