@@ -7,6 +7,9 @@ use glam::Vec3;
 
 /// How far from the target, across the map, still counts as there (metres).
 pub const NEAR: f32 = 2.0;
+/// Within this share of the trip's length of the start (and at least NEAR), an avatar that left
+/// the target is back at the start.
+const BACK_SHARE: f32 = 0.25;
 
 /// Where the avatar was at one moment.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,7 +38,7 @@ pub enum Verdict {
     /// At the target in the end, but on the way it jumped back toward the start: the snap back a
     /// viewer shows.
     BouncedForAMoment { worst: f32, at: Vec3, ms: u64 },
-    /// Back toward the start, and still there.
+    /// Back at the start, and still there.
     BouncedBack,
     /// Somewhere else in the region.
     Drifted(f32),
@@ -78,7 +81,11 @@ pub fn judge(trip: &Trip, arrived: bool, samples: &[Sample], end: &Sample) -> Ve
             _ => Verdict::Ok,
         };
     }
-    if same_region && local && flat(end.at, trip.from) < d_target {
+    // Back where it came from: a region that put the avatar back puts it at the start. Pushed
+    // aside on landing (bots landing on the same spot shove each other metres apart), it can end a
+    // little nearer the start than the target without having gone back: that is drifting.
+    let back_within = (flat(trip.from, trip.to) * BACK_SHARE).max(NEAR);
+    if same_region && local && flat(end.at, trip.from) < back_within.min(d_target) {
         return Verdict::BouncedBack;
     }
     Verdict::Drifted(d_target)
@@ -140,6 +147,26 @@ mod tests {
             judge(&t, true, &[], &at("A", 50.0, 90.0, 1500)),
             Verdict::Drifted(d) if (d - 40.0).abs() < 0.01
         ));
+    }
+
+    #[test]
+    fn pushed_aside_on_landing_is_drifted_even_if_nearer_the_start() {
+        // seen under load: from (92, 72) to (60, 60), shoved along x by bots landing on the spot
+        let t = Trip {
+            from_region: "A".into(),
+            from: Vec3::new(92.0, 72.0, 20.7),
+            to_region: "A".into(),
+            to: Vec3::new(60.0, 60.0, 30.0),
+        };
+        assert!(matches!(
+            judge(&t, true, &[], &at("A", 78.8, 60.0, 1500)),
+            Verdict::Drifted(d) if (d - 18.8).abs() < 0.01
+        ));
+        // put back at the start, give or take a step
+        assert_eq!(
+            judge(&t, true, &[], &at("A", 90.5, 71.0, 1500)),
+            Verdict::BouncedBack
+        );
     }
 
     #[test]
