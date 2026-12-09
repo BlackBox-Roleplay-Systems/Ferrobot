@@ -382,17 +382,33 @@ impl Probe {
             tries += 1;
             tokio::time::sleep(Duration::from_secs(5)).await;
             if let Some(again) = self.login_quietly().await {
-                // the grid puts the bot elsewhere while the home region is still down
-                let note = format!("{tries} logins, in {}", region_name(&again.client.state()));
-                self.record(
-                    &again.client,
-                    &format!("{prefix}-{home}-relog"),
-                    true,
-                    ended_at.elapsed(),
-                    note,
-                );
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                return Some(again);
+                let here = region_name(&again.client.state());
+                let at_home = here.eq_ignore_ascii_case(&home);
+                if at_home || ended_at.elapsed() > RESTART_BACK_WAIT {
+                    let note = if at_home {
+                        format!("{tries} logins, in {here}")
+                    } else {
+                        format!(
+                            "{tries} logins; {home} not back in {} s, so in {here}",
+                            RESTART_BACK_WAIT.as_secs()
+                        )
+                    };
+                    self.record(
+                        &again.client,
+                        &format!("{prefix}-{home}-relog"),
+                        at_home,
+                        ended_at.elapsed(),
+                        note,
+                    );
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    return Some(again);
+                }
+                // The grid put the bot in another region while home is still starting: what
+                // comes next is judged in home, so log out and wait for it.
+                let Online { stop, session, .. } = again;
+                let _ = stop.send(true);
+                let _ = tokio::time::timeout(Duration::from_secs(15), session).await;
+                continue;
             }
             if ended_at.elapsed() > RESTART_BACK_WAIT {
                 self.record(
