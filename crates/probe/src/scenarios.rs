@@ -382,17 +382,33 @@ impl Probe {
             tries += 1;
             tokio::time::sleep(Duration::from_secs(5)).await;
             if let Some(again) = self.login_quietly().await {
-                // the grid puts the bot elsewhere while the home region is still down
-                let note = format!("{tries} logins, in {}", region_name(&again.client.state()));
-                self.record(
-                    &again.client,
-                    &format!("{prefix}-{home}-relog"),
-                    true,
-                    ended_at.elapsed(),
-                    note,
-                );
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                return Some(again);
+                let here = region_name(&again.client.state());
+                let at_home = here.eq_ignore_ascii_case(&home);
+                if at_home || ended_at.elapsed() > RESTART_BACK_WAIT {
+                    let note = if at_home {
+                        format!("{tries} logins, in {here}")
+                    } else {
+                        format!(
+                            "{tries} logins; {home} not back in {} s, so in {here}",
+                            RESTART_BACK_WAIT.as_secs()
+                        )
+                    };
+                    self.record(
+                        &again.client,
+                        &format!("{prefix}-{home}-relog"),
+                        at_home,
+                        ended_at.elapsed(),
+                        note,
+                    );
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    return Some(again);
+                }
+                // The grid put the bot in another region while home is still starting: what
+                // comes next is judged in home, so log out and wait for it.
+                let Online { stop, session, .. } = again;
+                let _ = stop.send(true);
+                let _ = tokio::time::timeout(Duration::from_secs(15), session).await;
+                continue;
             }
             if ended_at.elapsed() > RESTART_BACK_WAIT {
                 self.record(
@@ -719,15 +735,12 @@ impl Probe {
         region: &str,
         to: Vec3,
     ) -> bool {
-        let Some(handle) = self.handle(client, lookup).await else {
-            self.emit(
-                client,
-                what,
-                false,
-                Instant::now(),
-                format!("no region named {lookup} on the map"),
-            );
-            return false;
+        let handle = match self.lookup(client, lookup).await {
+            Ok(h) => h,
+            Err((note, ms)) => {
+                self.record(client, what, false, ms, note);
+                return false;
+            }
         };
         let st = client.state();
         let trip = Trip {
@@ -788,15 +801,12 @@ impl Probe {
 
     /// A teleport that cannot work: right when it fails, and the bot is online where it was.
     async fn refused(&mut self, client: &Client, what: &str, region: &str, to: Vec3) -> bool {
-        let Some(handle) = self.handle(client, region).await else {
-            self.emit(
-                client,
-                what,
-                false,
-                Instant::now(),
-                format!("no region named {region} on the map"),
-            );
-            return false;
+        let handle = match self.lookup(client, region).await {
+            Ok(h) => h,
+            Err((note, ms)) => {
+                self.record(client, what, false, ms, note);
+                return false;
+            }
         };
         let before = client.state();
         let (from_region, from) = (region_name(&before), before.position);
@@ -864,12 +874,39 @@ impl Probe {
     }
 
     async fn handle(&mut self, client: &Client, region: &str) -> Option<u64> {
+        self.lookup(client, region).await.ok()
+    }
+
+    /// A region's handle from the map (kept once found), or why not, with how long the lookup took:
+    /// a timeout, a lost connection and a "no such region" answer are told apart.
+    async fn lookup(&mut self, client: &Client, region: &str) -> Result<u64, (String, Duration)> {
         if let Some(h) = self.handles.get(region) {
-            return Some(*h);
+            return Ok(*h);
         }
-        let h = client.region_handle(region).await.ok().flatten()?;
-        self.handles.insert(region.to_owned(), h);
-        Some(h)
+        let t = Instant::now();
+        let answer = client.region_handle(region).await;
+        let ms = t.elapsed();
+        match answer {
+            Ok(Some(h)) => {
+                self.handles.insert(region.to_owned(), h);
+                Ok(h)
+            }
+            Ok(None) => Err((
+                format!(
+                    "the map has no region named {region} (answered in {} ms)",
+                    ms.as_millis()
+                ),
+                ms,
+            )),
+            Err(ferro_client::ClientError::Timeout) => Err((
+                format!(
+                    "map lookup of {region} timed out after {:.1} s",
+                    ms.as_secs_f64()
+                ),
+                ms,
+            )),
+            Err(e) => Err((format!("map lookup of {region} failed: {e}"), ms)),
+        }
     }
 
     /// A spot of the home region away from its edges (xorshift: no dependency for this).
