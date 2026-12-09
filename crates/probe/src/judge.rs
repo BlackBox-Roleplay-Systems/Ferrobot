@@ -170,6 +170,35 @@ mod tests {
     }
 
     #[test]
+    fn each_bot_is_judged_at_its_own_spot_and_from_its_own_start() {
+        // bot 7 of a crowd: its spot is 5 m south of the scenario's, its start 5 m south of bot 0's
+        let base = Vec3::new(60.0, 60.0, 30.0);
+        let start = Vec3::new(128.0, 128.0, 30.0);
+        let t = Trip {
+            from_region: "A".into(),
+            from: crate::spread::around(start, 7),
+            to_region: "A".into(),
+            to: crate::spread::around(base, 7),
+        };
+        assert_eq!((t.to.x, t.to.y), (60.0, 55.0));
+        // landing on its own spot is right, though 5 m from the scenario's
+        assert_eq!(
+            judge(&t, true, &[], &at("A", 60.3, 55.2, 1500)),
+            Verdict::Ok
+        );
+        // landing on bot 0's spot is not
+        assert!(matches!(
+            judge(&t, true, &[], &at("A", 60.0, 60.0, 1500)),
+            Verdict::Drifted(d) if (d - 5.0).abs() < 0.01
+        ));
+        // back at its own start is bounced back
+        assert_eq!(
+            judge(&t, true, &[], &at("A", 128.0, 123.0, 1500)),
+            Verdict::BouncedBack
+        );
+    }
+
+    #[test]
     fn to_another_region_there_is_no_way_back_on_the_map() {
         let t = trip(false);
         // the start's coordinates in the new region mean nothing
