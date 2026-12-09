@@ -757,15 +757,15 @@ impl Probe {
             let st = c.state();
             region_name(&st) == trip.to_region && judge::flat(st.position, to) < judge::NEAR
         };
-        // To another region, being there is arriving: a crowd at the landing point pushes avatars a few metres
-        // apart, so one can land in the region and never come within NEAR of the spot. That is judged by where
-        // it ends up (drifted), not as a teleport that failed. Within a region the bot is there from the start,
-        // so only the spot tells.
-        let other_region = trip.from_region != trip.to_region;
+        // Landing is arriving: in the target region, after coming from another one or with the region's answer
+        // to a teleport within it (TeleportLocal). A crowd at the landing point shoves avatars metres apart, so
+        // one can land and never come within NEAR of the spot: that is judged by where it ends up (drifted, or
+        // bounced back if it is at the start again), not as a teleport that failed.
+        let landing = trip.from_region != trip.to_region || answer.is_ok();
         let in_region = |c: &Client| region_name(&c.state()) == trip.to_region;
         let mut landed: Option<Instant> = None;
         while t.elapsed() < ARRIVAL_WAIT && !at_target(client) {
-            if other_region && in_region(client) {
+            if landing && in_region(client) {
                 let since = *landed.get_or_insert_with(Instant::now);
                 if since.elapsed() >= LANDED_SETTLE {
                     break;
@@ -773,7 +773,7 @@ impl Probe {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let arrived = at_target(client) || (other_region && in_region(client));
+        let arrived = at_target(client) || (landing && in_region(client));
         let ms = landed.map_or_else(|| t.elapsed(), |l| l.duration_since(t));
         // the user lets go of the movement keys on arrival
         let _ = client.move_bot(Move::WalkStop).await;
