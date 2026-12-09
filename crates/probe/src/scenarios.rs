@@ -719,15 +719,12 @@ impl Probe {
         region: &str,
         to: Vec3,
     ) -> bool {
-        let Some(handle) = self.handle(client, lookup).await else {
-            self.emit(
-                client,
-                what,
-                false,
-                Instant::now(),
-                format!("no region named {lookup} on the map"),
-            );
-            return false;
+        let handle = match self.lookup(client, lookup).await {
+            Ok(h) => h,
+            Err((note, ms)) => {
+                self.record(client, what, false, ms, note);
+                return false;
+            }
         };
         let st = client.state();
         let trip = Trip {
@@ -788,15 +785,12 @@ impl Probe {
 
     /// A teleport that cannot work: right when it fails, and the bot is online where it was.
     async fn refused(&mut self, client: &Client, what: &str, region: &str, to: Vec3) -> bool {
-        let Some(handle) = self.handle(client, region).await else {
-            self.emit(
-                client,
-                what,
-                false,
-                Instant::now(),
-                format!("no region named {region} on the map"),
-            );
-            return false;
+        let handle = match self.lookup(client, region).await {
+            Ok(h) => h,
+            Err((note, ms)) => {
+                self.record(client, what, false, ms, note);
+                return false;
+            }
         };
         let before = client.state();
         let (from_region, from) = (region_name(&before), before.position);
@@ -864,12 +858,39 @@ impl Probe {
     }
 
     async fn handle(&mut self, client: &Client, region: &str) -> Option<u64> {
+        self.lookup(client, region).await.ok()
+    }
+
+    /// A region's handle from the map (kept once found), or why not, with how long the lookup took:
+    /// a timeout, a lost connection and a "no such region" answer are told apart.
+    async fn lookup(&mut self, client: &Client, region: &str) -> Result<u64, (String, Duration)> {
         if let Some(h) = self.handles.get(region) {
-            return Some(*h);
+            return Ok(*h);
         }
-        let h = client.region_handle(region).await.ok().flatten()?;
-        self.handles.insert(region.to_owned(), h);
-        Some(h)
+        let t = Instant::now();
+        let answer = client.region_handle(region).await;
+        let ms = t.elapsed();
+        match answer {
+            Ok(Some(h)) => {
+                self.handles.insert(region.to_owned(), h);
+                Ok(h)
+            }
+            Ok(None) => Err((
+                format!(
+                    "the map has no region named {region} (answered in {} ms)",
+                    ms.as_millis()
+                ),
+                ms,
+            )),
+            Err(ferro_client::ClientError::Timeout) => Err((
+                format!(
+                    "map lookup of {region} timed out after {:.1} s",
+                    ms.as_secs_f64()
+                ),
+                ms,
+            )),
+            Err(e) => Err((format!("map lookup of {region} failed: {e}"), ms)),
+        }
     }
 
     /// A spot of the home region away from its edges (xorshift: no dependency for this).

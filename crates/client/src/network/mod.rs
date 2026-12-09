@@ -2254,20 +2254,29 @@ impl Session<'_> {
             .collect();
         let waits = std::mem::take(&mut self.map_waits);
         for (want, tx) in waits {
-            let found = names
-                .iter()
-                .find(|(n, access, _)| *access != 255 && *n == want)
-                .map(|(_, _, r)| r.clone());
-            if let Some(region) = found {
-                let _ = tx.send(Some(region));
-            } else if names
-                .iter()
-                .all(|(n, _, _)| n.is_empty() || n.starts_with(&want))
-            {
-                let _ = tx.send(None);
-            } else {
-                // a reply to something else (map browsing): still waiting
-                self.map_waits.push((want, tx));
+            if tx.is_closed() {
+                // the caller gave up waiting (timed out): nothing to answer
+                continue;
+            }
+            match map_search_answer(&names, &want) {
+                MapAnswer::Found(region) => {
+                    let _ = tx.send(Some(region));
+                }
+                MapAnswer::NotFound => {
+                    log::debug!(
+                        "map search for {want:?}: no such region; the reply named {:?}",
+                        names
+                            .iter()
+                            .map(|(n, access, _)| format!("{n} ({access})"))
+                            .collect::<Vec<_>>()
+                    );
+                    let _ = tx.send(None);
+                }
+                MapAnswer::NotThisSearch => {
+                    // a reply to something else (map browsing, a teleport's "not there" tile):
+                    // still waiting
+                    self.map_waits.push((want, tx));
+                }
             }
         }
     }
@@ -2691,5 +2700,102 @@ mod tests {
         };
         let (end, ()) = tokio::join!(session, region_side);
         assert!(matches!(end, End::LoggedOut), "{end:?}");
+    }
+}
+
+/// What a MapBlockReply says to a name search for `want` (lower case): `names` are its blocks'
+/// names (lower case) with their access.
+#[derive(Debug, PartialEq)]
+pub(crate) enum MapAnswer {
+    Found(crate::MapRegion),
+    NotFound,
+    NotThisSearch,
+}
+
+pub(crate) fn map_search_answer(names: &[(String, u8, crate::MapRegion)], want: &str) -> MapAnswer {
+    if let Some((_, _, r)) = names
+        .iter()
+        .find(|(n, access, _)| *access != 255 && n == want)
+    {
+        return MapAnswer::Found(r.clone());
+    }
+    // OpenSim's MapSearchModule ends its answer with a block of access 255 named as searched:
+    // that is the answer to this very search, and the region is not in it.
+    if names
+        .iter()
+        .any(|(n, access, _)| *access == 255 && n == want)
+    {
+        return MapAnswer::NotFound;
+    }
+    // A grid that sends no end block: an empty answer, or only other names starting like it.
+    // Blocks without a name are no answer to a search: a teleport that failed marks that tile
+    // "not there" with one (EntityTransferModule), and map browsing answers empty tiles so.
+    let named: Vec<&String> = names
+        .iter()
+        .map(|(n, _, _)| n)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.is_empty() || (!named.is_empty() && named.iter().all(|n| n.starts_with(want))) {
+        return MapAnswer::NotFound;
+    }
+    MapAnswer::NotThisSearch
+}
+
+#[cfg(test)]
+mod map_search_tests {
+    use super::*;
+
+    fn block(name: &str, access: u8) -> (String, u8, crate::MapRegion) {
+        (
+            name.to_lowercase(),
+            access,
+            crate::MapRegion {
+                name: name.to_owned(),
+                x: 1000,
+                y: 1000,
+                handle: 1,
+                map_image: Default::default(),
+            },
+        )
+    }
+
+    #[test]
+    fn the_region_of_that_name_is_found() {
+        let names = [block("Alpha", 13), block("Alpha", 255)];
+        assert!(
+            matches!(map_search_answer(&names, "alpha"), MapAnswer::Found(r) if r.name == "Alpha")
+        );
+    }
+
+    #[test]
+    fn the_end_block_alone_means_no_such_region() {
+        assert_eq!(
+            map_search_answer(&[block("Nowhere", 255)], "nowhere"),
+            MapAnswer::NotFound
+        );
+    }
+
+    #[test]
+    fn an_unnamed_not_there_tile_is_no_answer_to_a_search() {
+        // EntityTransferModule after a teleport to a region that is gone: access Down, no name
+        assert_eq!(
+            map_search_answer(&[block("", 254)], "alpha"),
+            MapAnswer::NotThisSearch
+        );
+    }
+
+    #[test]
+    fn the_end_block_of_another_search_is_no_answer_to_this_one() {
+        let names = [block("Gamma", 13), block("Gamma", 255)];
+        assert_eq!(map_search_answer(&names, "alpha"), MapAnswer::NotThisSearch);
+    }
+
+    #[test]
+    fn a_grid_without_an_end_block_answers_with_names_starting_so_or_nothing() {
+        assert_eq!(
+            map_search_answer(&[block("Alphaville", 13)], "alpha"),
+            MapAnswer::NotFound
+        );
+        assert_eq!(map_search_answer(&[], "alpha"), MapAnswer::NotFound);
     }
 }
