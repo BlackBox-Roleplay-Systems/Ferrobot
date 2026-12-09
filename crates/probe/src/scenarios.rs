@@ -33,6 +33,8 @@ mod social;
 const ARRIVAL_WAIT: Duration = Duration::from_secs(15);
 /// How long the avatar is watched after arriving, and how often.
 const WATCH: Duration = Duration::from_millis(1500);
+/// How long a bot that landed in the target region, away from the spot, is given to come within NEAR of it.
+const LANDED_SETTLE: Duration = Duration::from_secs(3);
 const SAMPLE_EVERY: Duration = Duration::from_millis(20);
 /// How long a crossing may take, flying from near the border.
 const CROSSING_WAIT: Duration = Duration::from_secs(45);
@@ -755,11 +757,24 @@ impl Probe {
             let st = c.state();
             region_name(&st) == trip.to_region && judge::flat(st.position, to) < judge::NEAR
         };
+        // To another region, being there is arriving: a crowd at the landing point pushes avatars a few metres
+        // apart, so one can land in the region and never come within NEAR of the spot. That is judged by where
+        // it ends up (drifted), not as a teleport that failed. Within a region the bot is there from the start,
+        // so only the spot tells.
+        let other_region = trip.from_region != trip.to_region;
+        let in_region = |c: &Client| region_name(&c.state()) == trip.to_region;
+        let mut landed: Option<Instant> = None;
         while t.elapsed() < ARRIVAL_WAIT && !at_target(client) {
+            if other_region && in_region(client) {
+                let since = *landed.get_or_insert_with(Instant::now);
+                if since.elapsed() >= LANDED_SETTLE {
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let arrived = at_target(client);
-        let ms = t.elapsed();
+        let arrived = at_target(client) || (other_region && in_region(client));
+        let ms = landed.map_or_else(|| t.elapsed(), |l| l.duration_since(t));
         // the user lets go of the movement keys on arrival
         let _ = client.move_bot(Move::WalkStop).await;
         let watched = Instant::now();
@@ -949,6 +964,10 @@ impl Probe {
                 })
                 .collect(),
             note,
+            t_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
         };
         self.records.push(r);
         if self.quiet {
