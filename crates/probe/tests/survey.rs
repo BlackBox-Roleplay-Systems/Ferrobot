@@ -16,6 +16,13 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The scratch folder removed, unless FERRO_SURVEY_TEST_KEEP is set (to look at the scorecards).
+fn done(dir: &PathBuf) {
+    if std::env::var_os("FERRO_SURVEY_TEST_KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 struct Run {
     code: Option<i32>,
     stderr: String,
@@ -46,14 +53,16 @@ fn survey(grid: &TestGrid, name: &str, login: bool, extra: &[&str]) -> Run {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let read = |f: &str| std::fs::read_to_string(dir.join("out").join(f)).unwrap_or_default();
     let json = |f: &str| serde_json::from_str(&read(f)).unwrap_or(Value::Null);
-    Run {
+    let run = Run {
         code: out.status.code(),
         stderr,
         card: json("test.json"),
         markdown: read("test.md"),
         summary: json("summary.json"),
         elapsed,
-    }
+    };
+    done(&dir);
+    run
 }
 
 fn status<'a>(card: &'a Value, check: &str) -> &'a str {
@@ -183,7 +192,7 @@ async fn a_full_survey_reads_and_changes_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn older_versions_are_behind() {
-    for (version, latest, feature, verdict_status) in [
+    for (n, (version, latest, feature, verdict_status)) in [
         ("OpenSim 0.9.2.2 Release", "0.9.3.0", "PBR", "behind"),
         (
             "OpenSim-NGC Tranquillity Release 1.0.49.3+abc",
@@ -203,14 +212,17 @@ async fn older_versions_are_behind() {
             "AIS v3",
             "missing",
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let grid = TestGrid::start(GridConfig {
             simulator_version: version.into(),
             ..GridConfig::default()
         })
         .await
         .expect("the test grid");
-        let run = survey(&grid, "old", true, &[]);
+        let run = survey(&grid, &format!("old-{n}"), true, &[]);
         assert_eq!(run.code, Some(0), "{version}: {}", run.stderr);
         assert_eq!(status(&run.card, "server version"), "behind", "{version}");
         assert_eq!(run.card["latest"]["version"], latest, "{version}");
@@ -305,6 +317,7 @@ async fn a_wrong_password_stops_at_the_refusal() {
     assert_eq!(status(&card, "viewer login"), "not run");
     assert!(grid.udp_messages().is_empty());
     assert_eq!(grid.count(|s| matches!(s, Seen::LoginRefused { .. })), 1);
+    done(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -336,6 +349,7 @@ async fn the_password_can_come_from_the_environment() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(grid.count(|s| matches!(s, Seen::Login { .. })), 1);
+    done(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
