@@ -29,6 +29,10 @@ crates/
     src/group_api.rs       the client's group requests, the member list cache
     src/inventory.rs       inventory data, fetch bodies and answers (from Aurora's inventory.rs)
     src/inventory_api.rs   folders, items, gifts, moves; network/inventory.rs sends them
+    src/ais.rs             AIS v3 as the viewer's llaisapi.cpp: requests shaped as AISAPI's, and
+                           the viewer's model of the inventory that AISUpdate's parse keeps
+    src/ais_api.rs         AIS over HTTP: a request sent and applied, the viewer's background
+                           fetch, thumbnail uploads (InventoryThumbnailUpload)
     src/events.rs          what the client reports (Event, chat, IMs)
     src/faults.rs          messages dropped on purpose, for tests (the `faults` feature)
     src/state.rs           what it keeps: who and where the bot is, its groups, its health
@@ -89,6 +93,8 @@ crates/
     src/scenarios/objects.rs  the bot's objects: made, moved, taken, rezzed, deleted, worn, kept
                            through a restart
     src/scenarios/inventory.rs  folders and items made and changed, a texture, a new login
+    src/scenarios/ais.rs   AIS v3 through Tranquillity's operator checklist (checks 1 to 20), its
+                           limits and tid retries, a relog and a region restart
     src/scenarios/social.rs  two avatars: chat, IMs, friendship, a teleport offer, a gift
     src/scenarios/scripts.rs  a script saved, put in a box, run, touched, a dialog, stop, start,
                            reset, a compile error
@@ -100,6 +106,7 @@ crates/
     src/login.rs           login_to_simulator, answered or refused as the grid does
     src/region.rs          the region's UDP side: circuits, handshake, arrival, pings, logout, kicks
     src/caps.rs            the seed capability and the held EventQueueGet poll
+    src/ais.rs             a small AIS v3 (InventoryAPIv3), when GridConfig::ais is set
     src/http.rs, xmlrpc.rs a minimal HTTP/1.1 server (and files to download), the grid's side of
                            XML-RPC
     src/sound.rs           Ogg Vorbis files for the tests to serve
