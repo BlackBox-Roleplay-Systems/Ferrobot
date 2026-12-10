@@ -11,7 +11,7 @@
 
 pub mod appearance;
 mod caps;
-mod circuit;
+pub mod circuit;
 pub mod estate;
 pub mod events;
 #[cfg(feature = "faults")]
@@ -42,7 +42,7 @@ mod transfer;
 pub mod upload;
 pub mod walking;
 pub mod wearable;
-mod xmlrpc;
+pub mod xmlrpc;
 
 pub use events::{ChatMessage, Event, InstantMessage, ScriptDialog};
 pub use grid::GridKind;
