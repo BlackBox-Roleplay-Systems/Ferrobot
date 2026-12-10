@@ -144,7 +144,10 @@ async fn main() -> std::process::ExitCode {
         client: client.clone(),
         history,
         dialogs: dialogs.clone(),
-        store: std::sync::Arc::new(store::Store::new(cfg.rate_limit)),
+        store: std::sync::Arc::new(store::Store::new(sl_guard::rate_limit(
+            client.grid(),
+            cfg.rate_limit,
+        ))),
         stop: stop_tx.clone(),
         homebound: homebound.clone(),
         allow_funds: cfg.allow_funds,
@@ -270,9 +273,17 @@ async fn run(
         start: cfg.start.clone(),
     };
     let mut failures = 0u32;
-    if let Some(line) = sl_guard::announce(client.grid()) {
-        log::warn!("{line}");
-    }
+    // the guard's line, once: at the login, or when a session found the grid to be Second Life
+    let mut announced = false;
+    let announce = |announced: &mut bool| {
+        if !*announced
+            && let Some(line) = sl_guard::announce(client.grid(), cfg.relog_delay, cfg.rate_limit)
+        {
+            log::warn!("{line}");
+            *announced = true;
+        }
+    };
+    announce(&mut announced);
     loop {
         if *stop.borrow() {
             return 0;
@@ -296,7 +307,8 @@ async fn run(
                 if !cfg.relog {
                     return 1;
                 }
-                Duration::from_secs(cfg.relog_delay)
+                announce(&mut announced);
+                Duration::from_secs(sl_guard::relog_delay(client.grid(), cfg.relog_delay))
             }
             Err(e) if e.permanent() => {
                 log::error!("{e}");

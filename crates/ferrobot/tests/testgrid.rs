@@ -435,6 +435,47 @@ async fn on_opensim_the_guard_stays_off() {
     assert!(!bot.log().contains("Second Life guard"), "{}", bot.log());
 }
 
+/// On Second Life a kicked bot waits at least 10 s before it logs in again, FERRO_RELOG_DELAY=0
+/// (as the tests run) or not; the guard says so once, when the session showed the grid to be
+/// Second Life.
+#[tokio::test]
+async fn on_second_life_the_relog_waits_ten_seconds() {
+    let grid = TestGrid::start(GridConfig {
+        simulator_version: "Second Life Server 2026.11.20.123456".into(),
+        ..GridConfig::default()
+    })
+    .await
+    .expect("the test grid starts");
+    let mut bot = Bot::start(&grid, &[]);
+    arrived(&grid, &bot, 1).await;
+    bot.wait_log("the simulator's version says this is Second Life")
+        .await;
+    grid.kick("Kicked for a test.");
+    bot.wait_log("logging in again in 10 s").await;
+    let kicked = tokio::time::Instant::now();
+    let log = bot.log();
+    assert!(
+        log.contains("FERRO_RELOG_DELAY 0 s raised to 10 s"),
+        "{log}"
+    );
+    assert_eq!(log.matches("Second Life guard active").count(), 1, "{log}");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(
+        grid.count(|s| matches!(s, Seen::Login { .. })),
+        1,
+        "not yet"
+    );
+    let deadline = kicked + Duration::from_secs(10) + WAIT;
+    while grid.count(|s| matches!(s, Seen::Login { .. })) < 2 {
+        assert!(tokio::time::Instant::now() < deadline, "{}", bot.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(kicked.elapsed() >= Duration::from_millis(9_500));
+    bot.terminate();
+    let _ = bot.exit_code().await;
+    assert_eq!(bot.log().matches("Second Life guard active").count(), 1);
+}
+
 /// Without relog, a lost region ends the bot with exit code 1, as a kick does.
 #[tokio::test]
 async fn without_relog_a_silent_region_ends_the_bot() {
@@ -4266,6 +4307,70 @@ mod api {
 
         assert_eq!(api.reply("Logoff", &[]).await, "ok");
         assert_eq!(bot.exit_code().await, 0, "{}", bot.log());
+    }
+
+    /// On Second Life, FERRO_RATE_LIMIT=0 ("no limit") becomes 60 a minute in bursts of 20:
+    /// the 21st Say waits for its token. UpdateListOfParcels is paced there.
+    #[tokio::test]
+    async fn on_second_life_the_rate_limit_and_the_parcel_sweep_are_bounded() {
+        let grid = TestGrid::start(GridConfig {
+            simulator_version: "Second Life Server 2026.11.20.123456".into(),
+            ..GridConfig::default()
+        })
+        .await
+        .expect("the test grid starts");
+        let (mut bot, api) = bot_with_settings(&grid, &[("FERRO_RATE_LIMIT", "0")]).await;
+        arrived(&grid, &bot, 1).await;
+        bot.wait_log("the simulator's version says this is Second Life")
+            .await;
+        let t = tokio::time::Instant::now();
+        for i in 0..20 {
+            assert_eq!(api.reply("Say", &["0", &format!("burst {i}")]).await, "ok");
+        }
+        let burst = t.elapsed();
+        assert!(
+            burst < Duration::from_secs(3),
+            "a burst of 20 at once: {burst:?}"
+        );
+        assert_eq!(api.reply("Say", &["0", "the 21st"]).await, "ok");
+        assert!(
+            t.elapsed() >= burst + Duration::from_millis(800),
+            "the 21st waited for its token: {:?} after {burst:?}",
+            t.elapsed()
+        );
+        bot.wait_log("Second Life guard: FERRO_RATE_LIMIT lowered to 60 a minute")
+            .await;
+
+        // two parcels: two requests, a quarter of a second apart at least
+        let t = tokio::time::Instant::now();
+        assert_eq!(api.reply("UpdateListOfParcels", &[]).await, "ok");
+        assert!(
+            t.elapsed() >= Duration::from_millis(250),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(
+            grid.count(
+                |s| matches!(s, Seen::ParcelPropertiesRequest { sequence } if *sequence > 0)
+            ),
+            2
+        );
+        bot.terminate();
+        let _ = bot.exit_code().await;
+    }
+
+    /// On OpenSim no limit stays no limit.
+    #[tokio::test]
+    async fn on_opensim_no_rate_limit_stays_so() {
+        let grid = grid().await;
+        let (mut bot, api) = bot_with_settings(&grid, &[("FERRO_RATE_LIMIT", "0")]).await;
+        arrived(&grid, &bot, 1).await;
+        for i in 0..25 {
+            assert_eq!(api.reply("Say", &["0", &format!("burst {i}")]).await, "ok");
+        }
+        bot.terminate();
+        let _ = bot.exit_code().await;
+        assert!(!bot.log().contains("Second Life guard"), "{}", bot.log());
     }
 
     /// The region's parcels, its type, and the land sale search.
