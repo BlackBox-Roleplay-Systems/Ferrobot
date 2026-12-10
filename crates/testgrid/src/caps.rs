@@ -29,6 +29,8 @@ pub async fn handle(
     match (name, method) {
         ("seed", "POST") => seed(shared, n, region, body),
         ("simfeatures", "GET") => llsd_reply(&shared.cfg.simulator_features),
+        // AIS: `query` holds the path after the cap's, with its query
+        ("ais", _) => crate::ais::handle(&mut shared.state(), shared.agent_id, method, query, body),
         ("eq", "POST") => event_queue(shared, n, region).await,
         ("displaynames", "GET") => display_names(shared, n, query),
         ("groupmemberdata", "POST") => member_data(shared, body),
@@ -430,6 +432,12 @@ fn seed(shared: &Arc<Shared>, n: u32, region: usize, body: &[u8]) -> Response {
         m.insert(
             "SimulatorFeatures".into(),
             format!("http://{}/cap/{n}/{region}/simfeatures", shared.http_addr).into(),
+        );
+    }
+    if shared.cfg.ais && caps.iter().any(|c| c == "InventoryAPIv3") {
+        m.insert(
+            "InventoryAPIv3".into(),
+            format!("http://{}/cap/{n}/{region}/ais", shared.http_addr).into(),
         );
     }
     for cap in &shared.cfg.extra_caps {
