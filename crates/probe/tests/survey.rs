@@ -163,7 +163,12 @@ async fn a_full_survey_reads_and_changes_nothing() {
             "the survey sent {method} {path}"
         );
     }
-    assert_eq!(grid.gatekeeper_calls(), ["link_region", "get_region"]);
+    // the default region, then the region the login arrived in, by name
+    assert_eq!(
+        grid.gatekeeper_calls(),
+        ["link_region", "get_region", "link_region", "get_region"]
+    );
+    assert_eq!(status(card, "link to Test Region"), "supported");
     // the report holds no secret of the session
     let text = format!("{card}{}", run.markdown);
     assert!(

@@ -2,7 +2,7 @@
 //! owner. The wording stays neutral: what the grid answered, what a newer release brings from its
 //! public notes. It never makes security claims.
 
-use super::releases::{Identified, Platform, Table, compare};
+use super::releases::{Identified, Platform, Table, against_release, compare};
 use super::tier0::{Tier0, field};
 use super::tier1::Tier1;
 use super::wire::Call;
@@ -119,7 +119,7 @@ pub fn verdict(table: &Table, server: Option<&str>) -> Verdict {
         v.summary = format!("{}: the version number could not be read.", id.platform);
         return v;
     }
-    if compare(&id.version, &latest.version) == std::cmp::Ordering::Less {
+    if against_release(&id.version, &latest.version).is_lt() {
         v.latest = Some((latest.version.clone(), latest.date.clone()));
         v.brings = platform
             .newer_than(&id.version)
@@ -129,6 +129,11 @@ pub fn verdict(table: &Table, server: Option<&str>) -> Verdict {
         v.summary = format!(
             "{} {} is older than release {} ({}).",
             platform.name, id.version, latest.version, latest.date
+        );
+    } else if against_release(&id.version, &latest.version).is_gt() {
+        v.summary = format!(
+            "{} {} is newer than {}, the newest release in the table dated {}: a release candidate or a development build.",
+            platform.name, id.version, latest.version, table.updated
         );
     } else {
         let candidate = platform
@@ -239,6 +244,19 @@ pub fn build(
             if json { "answers" } else { "no JSON grid info" },
         ));
     }
+    for (key, example) in [
+        ("gridname", "the lost continent of hippo"),
+        ("gridnick", "hippogrid"),
+    ] {
+        if field(&t0.grid_info, key).is_some_and(|v| v.eq_ignore_ascii_case(example)) {
+            items.push(item(
+                "public",
+                &format!("grid info {key}"),
+                Status::Missing,
+                format!("still OpenSim's example value \"{example}\""),
+            ));
+        }
+    }
     match &t0.login_reachable {
         Ok(ms) => items.push(item(
             "public",
@@ -306,6 +324,14 @@ pub fn build(
                     link.link_ms, link.get_ms
                 ),
             )),
+            (Err(e), _) if link.own_default && e.starts_with("link_region refused") => {
+                items.push(item(
+                    "hypergrid",
+                    "default region for Hypergrid visitors",
+                    Status::Missing,
+                    format!("{e} (no region name given)"),
+                ));
+            }
             (Ok(_), Some(Err(e))) | (Err(e), _) => {
                 items.push(item("hypergrid", &what, Status::Broken, e.clone()));
             }
@@ -637,7 +663,11 @@ pub fn build(
                         Status::Info,
                         format!(
                             "product \"{}\"{}, access {}, flags 0x{:08x}",
-                            h.product_name,
+                            if h.product_name.is_empty() {
+                                "(none)"
+                            } else {
+                                &h.product_name
+                            },
                             if h.product_sku.is_empty() {
                                 String::new()
                             } else {
@@ -1112,6 +1142,36 @@ mod tests {
         for word in ["vulnerab", "exploit", "cve-", "attack"] {
             assert!(!table_text.contains(word), "\"{word}\" in the release data");
         }
+    }
+
+    #[test]
+    fn no_default_hypergrid_region_is_a_choice() {
+        let mut t = t0();
+        t.links.push(crate::survey::tier0::HgLink {
+            gatekeeper: "grid.example:8002".into(),
+            link: Err("link_region refused".into()),
+            own_default: true,
+            ..Default::default()
+        });
+        let card = build(&Table::built_in(), "x", "http://g/", "d", 0, &t, None, None);
+        let i = status_of(&card, "default region for Hypergrid visitors");
+        assert_eq!(i.status, Status::Missing);
+        t.grid_info.push(("gridnick".into(), "hippogrid".into()));
+        let card = build(&Table::built_in(), "x", "http://g/", "d", 0, &t, None, None);
+        assert_eq!(
+            status_of(&card, "grid info gridnick").status,
+            Status::Missing
+        );
+    }
+
+    #[test]
+    fn a_build_newer_than_the_newest_release() {
+        let v = verdict(
+            &Table::built_in(),
+            Some("OpenSim-NGC Tranquillity Release 1.2.281+c533fbe977 (X64/Unix/DotNet)"),
+        );
+        assert!(v.summary.contains("newer than 1.1.3"), "{}", v.summary);
+        assert!(v.brings.is_empty());
     }
 
     #[test]

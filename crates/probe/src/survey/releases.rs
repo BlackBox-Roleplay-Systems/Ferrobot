@@ -216,6 +216,14 @@ pub fn version_in(text: &str) -> String {
     String::new()
 }
 
+/// A server's version against a release's: only as many numbers as the release has, so that a
+/// build of release 1.1.3 ("1.1.3.7") is that release, not a newer one.
+pub fn against_release(version: &str, release: &str) -> std::cmp::Ordering {
+    let n = release.split('.').count();
+    let short: Vec<&str> = version.split('.').take(n).collect();
+    compare(&short.join("."), release)
+}
+
 /// Versions compared number by number; a missing number counts as 0 ("1.1" = "1.1.0").
 pub fn compare(a: &str, b: &str) -> std::cmp::Ordering {
     let nums = |s: &str| -> Vec<u64> {
@@ -282,6 +290,9 @@ mod tests {
         assert_eq!(compare("0.9.3.9441", "1.0"), Ordering::Less);
         assert_eq!(compare("1.0.49", "1.0"), Ordering::Greater);
         assert_eq!(compare("1.1.3.120", "1.1.3"), Ordering::Greater);
+        assert_eq!(against_release("1.1.3.120", "1.1.3"), Ordering::Equal);
+        assert_eq!(against_release("1.2.281", "1.1.3"), Ordering::Greater);
+        assert_eq!(against_release("0.9.2.2", "0.9.3.0"), Ordering::Less);
     }
 
     #[test]
