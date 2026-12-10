@@ -9,6 +9,8 @@
 //! do when it ends. Requests made between sessions fail with [`ClientError::NotConnected`].
 //! ARCHITECTURE.md, "How the pieces talk".
 
+pub mod ais;
+mod ais_api;
 pub mod appearance;
 mod caps;
 mod circuit;
@@ -126,6 +128,12 @@ pub(crate) enum Request {
     Estate(network::EstateRequest),
     Profile(network::ProfileRequest),
     Object(network::ObjectRequest),
+    /// A capability's URL in the current region, `None` when the region gives none (a secret of
+    /// the session: never logged).
+    Capability {
+        name: &'static str,
+        reply: oneshot::Sender<Option<String>>,
+    },
     /// An asset from the ViewerAsset capability (`kind` its query key, gesture_id…).
     ViewerAsset {
         kind: &'static str,
@@ -336,6 +344,8 @@ impl Shared {
 pub struct Client {
     requests: mpsc::Sender<Request>,
     shared: Arc<Shared>,
+    /// For the capabilities the client calls itself (AIS).
+    http: reqwest::Client,
 }
 
 impl Client {
@@ -357,6 +367,7 @@ impl Client {
             Client {
                 requests: tx,
                 shared: shared.clone(),
+                http: http.clone(),
             },
             Network::new(http, rx, shared),
         )
