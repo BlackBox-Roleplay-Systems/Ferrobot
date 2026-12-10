@@ -628,6 +628,28 @@ same password; `--stagger` sets the time between their logins (250 ms, 0 for all
 RemoteAdmin is for a local test grid only: on OpenSim it is the `[RemoteAdmin]` section, with
 `access_ip_addresses = 127.0.0.1`.
 
+## Surveying a grid: ferro-probe survey
+
+`ferro-probe survey` makes a scorecard of an OpenSim grid for its owner: what is supported,
+missing, broken, or behind the newest release, each with its evidence. Without an account it
+reads only what any visitor's viewer is shown (grid info, the login address, the Hypergrid
+gatekeeper, the certificate). With an account it makes one ordinary login and logout: the
+capabilities granted, SimulatorFeatures, the region's handshake and the simulator's version.
+It changes nothing on the grid, paces its requests, and stops at the first refusal. Second Life
+is refused before any traffic.
+
+```bash
+# the password in a file only you can read, passed by its path
+install -m 600 /dev/null ~/.secrets/mygrid && $EDITOR ~/.secrets/mygrid
+cargo run -p ferro-probe -- survey --grid https://grid.example:8002/ \
+    --user "First Last" --password-file ~/.secrets/mygrid --hg other.example:8002:Welcome
+# or from the environment, or several grids from a file, with a summary page
+cargo run -p ferro-probe -- survey --grids grids.ini --out survey-out
+```
+
+`ferro-probe survey --help` lists the options and the grids file's keys. The release table is
+`crates/probe/data/releases.json`; its date is printed on every scorecard.
+
 ## Plan and contributing
 
 - [ROADMAP.md](ROADMAP.md) - the plan, phase by phase

@@ -674,3 +674,20 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   that refuses the object
 - ⬜ Run the probe in CI against a Tranquillity region: build the region server, four regions on
   localhost with RemoteAdmin, the probe against them
+- 🟡 Grid survey (`ferro-probe survey`, `src/survey/`): a read-only scorecard of an OpenSim grid
+  for its owner. Tier 0, no login: grid info (XML and JSON), the login address, the Hypergrid
+  helo, link_region and get_region on the grid's gatekeeper and on gatekeepers named with
+  `--hg`, the certificate on https (valid, dates, self-signed) and http/https mixed. Tier 1,
+  one ordinary login with the owner's or a visitor's account: the reply's fields, the seed asked
+  for the viewer's capability names, SimulatorFeatures, the region handshake, the simulator's
+  version, RequestRegionInfo, then the logout. A closed list of HTTP operations and UDP
+  messages, paced (`--interval-ms`), stopped at the first refusal; Second Life refused before
+  any traffic and left when the grid info or the simulator says it. Versions judged against
+  `crates/probe/data/releases.json` (dated; Tranquillity from its release notes, OpenSim from its
+  tags) in neutral words. Markdown and JSON per grid, a summary page across grids (`--grids`)
+- ⬜ Grid survey: keep `data/releases.json` up to date at each Tranquillity and OpenSim release
+  (its `updated` date shows in every scorecard)
+- ⬜ Grid survey tier 2, functional checks (rez, a script, an upload, a teleport between two
+  regions): only with the grid owner's written permission and on a region the owner names for
+  it; the extension point is beside `tier0.rs` and `tier1.rs`, behind an option that names the
+  permission. Not started
