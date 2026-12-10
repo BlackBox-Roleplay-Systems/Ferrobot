@@ -788,7 +788,11 @@ impl Region {
                         .parcel
                         .properties(sequence, self.shared.agent_id)
                 } else {
-                    crate::parcels::outskirts(sequence, self.shared.agent_id)
+                    crate::parcels::outskirts(
+                        sequence,
+                        self.shared.agent_id,
+                        self.shared.cfg.parcel_bitmaps,
+                    )
                 };
                 self.shared.queue_event(n, "ParcelProperties", body);
             }

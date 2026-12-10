@@ -697,20 +697,49 @@ impl Client {
 
     /// Every parcel of the region, as LibreMetaverse's RequestAllSimParcels learns them: the
     /// parcel of a 4 m cell no parcel known covers yet, asked, then the cells its bitmap covers
-    /// marked, until the whole map is known. Kept in the state (`region_parcels`).
+    /// marked, until the whole map is known. Kept in the state (`region_parcels`). Bounded on
+    /// Second Life by the guard ([`parcels::ParcelSweep::for_grid`]).
     pub async fn region_parcels(&self) -> Result<parcels::RegionParcels, ClientError> {
+        self.region_parcels_within(parcels::ParcelSweep::UNBOUNDED)
+            .await
+    }
+
+    /// [`Client::region_parcels`] within a bound of the caller's; the guard's bound on this
+    /// grid still holds, whichever is stricter.
+    pub async fn region_parcels_within(
+        &self,
+        bound: parcels::ParcelSweep,
+    ) -> Result<parcels::RegionParcels, ClientError> {
+        let bound = bound.stricter(parcels::ParcelSweep::for_grid(self.grid()));
         let size = parcels::MAP_SIZE;
         let mut out = parcels::RegionParcels {
             parcels: Vec::new(),
             map: vec![0; size * size],
+            complete: false,
         };
         // a region that stops answering: what is known so far, not 4096 waits
         let mut silent = 0;
+        let mut sent = 0usize;
+        let mut last: Option<tokio::time::Instant> = None;
         'cells: for y in 0..size {
             for x in 0..size {
                 if out.map[y * size + x] != 0 {
                     continue;
                 }
+                if bound.max_requests.is_some_and(|max| sent >= max) {
+                    log::warn!(
+                        "parcels: Second Life guard: stopped after {sent} cell requests, {} of \
+                         {} cells known",
+                        out.map.iter().filter(|c| **c != 0).count(),
+                        size * size
+                    );
+                    break 'cells;
+                }
+                if let Some(t) = last {
+                    tokio::time::sleep_until(t + bound.spacing).await;
+                }
+                last = Some(tokio::time::Instant::now());
+                sent += 1;
                 let answer = self
                     .ask_within(Duration::from_secs(2), |reply| {
                         Request::Parcel(network::ParcelRequest::Cell { x, y, reply })
@@ -750,6 +779,7 @@ impl Client {
                 }
             }
         }
+        out.complete = out.map.iter().all(|c| *c != 0);
         self.shared.state_mut().region_parcels = Some(out.clone());
         Ok(out)
     }

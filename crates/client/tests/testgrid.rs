@@ -1364,3 +1364,44 @@ async fn scripts_saved_an_objects_contents_and_a_scripts_state() {
     );
     assert!(matches!(r.logout().await, End::LoggedOut));
 }
+
+/// A sweep of the region's parcels on a grid the guard covers (this client was not told the
+/// grid: Unknown) keeps the guard's bound whatever the caller asks: at most the requests asked
+/// for, at least SL_SWEEP_SPACING apart, and what is known so far kept as incomplete.
+#[tokio::test]
+async fn a_parcel_sweep_on_a_guarded_grid_is_bounded_and_paced() {
+    use ferro_client::parcels::{ParcelSweep, SL_SWEEP_SPACING};
+    // no bitmaps: every cell must be asked for, thousands of requests unbounded
+    let r = connect_to(GridConfig {
+        parcel_bitmaps: false,
+        ..GridConfig::default()
+    })
+    .await;
+    assert!(r.client.grid().guarded());
+    let asked = |grid: &TestGrid| {
+        grid.count(|s| matches!(s, Seen::ParcelPropertiesRequest { sequence } if *sequence > 0))
+    };
+    let before = asked(&r.grid);
+    let t = std::time::Instant::now();
+    let parcels = r
+        .client
+        .region_parcels_within(ParcelSweep {
+            max_requests: Some(6),
+            spacing: Duration::ZERO,
+        })
+        .await
+        .expect("the sweep");
+    let took = t.elapsed();
+    assert_eq!(asked(&r.grid) - before, 6, "the bound asked for");
+    assert!(
+        took >= SL_SWEEP_SPACING * 5,
+        "the guard's spacing: {took:?}"
+    );
+    assert!(!parcels.complete);
+    assert!(!parcels.parcels.is_empty());
+    assert_eq!(
+        r.client.state().region_parcels.map(|p| p.complete),
+        Some(false)
+    );
+    r.logout().await;
+}
