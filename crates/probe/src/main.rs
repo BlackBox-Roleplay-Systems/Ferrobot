@@ -12,6 +12,7 @@ mod judge;
 mod options;
 mod report;
 mod scenarios;
+mod spread;
 
 use options::Options;
 use std::process::ExitCode;
@@ -72,6 +73,7 @@ async fn main() -> ExitCode {
     for (k, user) in users.into_iter().enumerate() {
         let mut probe = scenarios::Probe::new(
             opts.clone(),
+            k,
             user,
             password.clone(),
             http.clone(),

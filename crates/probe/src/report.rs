@@ -21,6 +21,8 @@ pub struct Record {
     pub neighbours: Vec<String>,
     /// Why it went wrong, or what else is worth knowing.
     pub note: String,
+    /// When the step ended, in milliseconds since the Unix epoch: to find it in a server's log.
+    pub t_ms: u64,
 }
 
 impl Record {
@@ -35,6 +37,7 @@ impl Record {
             "sims": 1 + self.neighbours.len(),
             "neighbours": self.neighbours,
             "note": self.note,
+            "t_ms": self.t_ms,
         })
         .to_string()
     }
@@ -79,6 +82,7 @@ mod tests {
 
     fn rec(what: &str, ok: bool, ms: u64) -> Record {
         Record {
+            t_ms: 0,
             bot: "Test User".into(),
             what: what.into(),
             ok,

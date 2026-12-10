@@ -56,7 +56,7 @@ impl Probe {
             .await;
         if self.opts.neighbours {
             let near = self.opts.near.clone();
-            let middle = Vec3::new(128.0, 128.0, 30.0);
+            let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
             if self
                 .teleport(&client, &format!("bake-tp-to-{near}"), &near, middle)
                 .await

@@ -20,6 +20,8 @@ ferro-probe: teleports and crossings against real regions, timed and judged
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
   --stagger MS          milliseconds between the bots' logins (250); 0 logs them in at once
+  --same-spot           every bot teleports to the same spots (with --bots, each bot otherwise
+                        has its own, 5 m apart, so bots don't land on each other)
   --remote-admin-password-file FILE
                         the grid's RemoteAdmin password (OpenSim, at the login address): creates
                         the other bots' accounts and the partner's (group-admin, social),
@@ -60,6 +62,8 @@ pub struct Options {
     pub json: Option<PathBuf>,
     pub bots: u32,
     pub stagger: u64,
+    /// Every bot teleports to the same spots; otherwise each has its own (spread.rs).
+    pub same_spot: bool,
     pub admin_password_file: Option<PathBuf>,
     /// RemoteAdmin's address, when it is not the login address (a grid's region server).
     pub admin_uri: Option<String>,
@@ -195,6 +199,7 @@ impl Options {
             json: None,
             bots: 1,
             stagger: 250,
+            same_spot: false,
             admin_password_file: None,
             admin_uri: None,
             land_at: (16.0, 16.0),
@@ -268,6 +273,7 @@ impl Options {
                 "--hg-near" => o.hg_near = Some(value()?),
                 "--partner-home" => o.partner_home = Some(value()?),
                 "--no-neighbours" => o.neighbours = false,
+                "--same-spot" => o.same_spot = true,
                 "--json" => o.json = Some(value()?.into()),
                 "-h" | "--help" => return Err(String::new()),
                 _ => return Err(format!("unknown option: {arg}")),
@@ -443,6 +449,9 @@ mod tests {
             ]
         );
         assert_eq!((o.rounds, o.neighbours), (3, false));
+        assert!(!o.same_spot);
+        let o = parse(&["--user", "u", "--password-file", "pw", "--same-spot"]).expect("options");
+        assert!(o.same_spot);
     }
 
     #[test]

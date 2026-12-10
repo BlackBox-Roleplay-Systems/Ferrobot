@@ -33,6 +33,8 @@ mod social;
 const ARRIVAL_WAIT: Duration = Duration::from_secs(15);
 /// How long the avatar is watched after arriving, and how often.
 const WATCH: Duration = Duration::from_millis(1500);
+/// How long a bot that landed in the target region, away from the spot, is given to come within NEAR of it.
+const LANDED_SETTLE: Duration = Duration::from_secs(3);
 const SAMPLE_EVERY: Duration = Duration::from_millis(20);
 /// How long a crossing may take, flying from near the border.
 const CROSSING_WAIT: Duration = Duration::from_secs(45);
@@ -49,6 +51,8 @@ const NO_LOGOUT_REPLY: Duration = Duration::from_millis(9500);
 /// One bot's probe.
 pub struct Probe {
     opts: Arc<Options>,
+    /// Which of the bots this is (0 for `--user`): picks its own spots (spread.rs).
+    index: usize,
     /// The bot's account.
     user: String,
     password: String,
@@ -75,6 +79,7 @@ struct Online {
 impl Probe {
     pub fn new(
         opts: Arc<Options>,
+        index: usize,
         user: String,
         password: String,
         http: reqwest::Client,
@@ -87,6 +92,7 @@ impl Probe {
             ^ user.len() as u64;
         Probe {
             opts,
+            index,
             user,
             password,
             http,
@@ -189,22 +195,24 @@ impl Probe {
         }
     }
 
-    /// The bot's login, at the home region's middle.
+    /// The bot's login, at its own spot in the home region's middle.
     fn login_request(&self) -> LoginRequest {
         self.login_request_for(&self.user, &self.opts.home)
     }
 
-    /// An account's login with the bot's password, at the home region's middle.
+    /// An account's login with the bot's password, at the home region's middle (the bot's own
+    /// spot there: its partner logs in beside it).
     fn login_request_for(&self, user: &str, region: &str) -> LoginRequest {
+        let at = self.at(Vec3::new(128.0, 128.0, 30.0));
         LoginRequest {
             login_uri: self.opts.login_uri.clone(),
             username: user.to_owned(),
             password: self.password.clone(),
             start: StartLocation::Region {
                 name: region.to_owned(),
-                x: 128,
-                y: 128,
-                z: 30,
+                x: at.x as u32,
+                y: at.y as u32,
+                z: at.z as u32,
             },
         }
     }
@@ -240,7 +248,7 @@ impl Probe {
             return Some(on);
         };
         let (home, near) = (self.opts.home.clone(), self.opts.near.clone());
-        let middle = Vec3::new(128.0, 128.0, 30.0);
+        let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
         let client = on.client.clone();
         self.teleport(&client, "restart-setup", &home, middle).await;
 
@@ -439,11 +447,16 @@ impl Probe {
     async fn scenario(&mut self, client: &Client, scenario: Scenario) {
         let o = self.opts.clone();
         let (home, near, far) = (o.home.clone(), o.near.clone(), o.far.clone());
-        let middle = Vec3::new(128.0, 128.0, 30.0);
+        let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
         match scenario {
             Scenario::Local => {
-                self.teleport(client, "local-tp", &home, Vec3::new(60.0, 60.0, 30.0))
-                    .await;
+                self.teleport(
+                    client,
+                    "local-tp",
+                    &home,
+                    self.at(Vec3::new(60.0, 60.0, 30.0)),
+                )
+                .await;
                 self.teleport(client, "local-tp-back", &home, middle).await;
             }
             Scenario::Near => {
@@ -459,8 +472,13 @@ impl Probe {
                     .await;
             }
             Scenario::Cross => {
-                self.teleport(client, "cross-setup", &home, Vec3::new(230.0, 128.0, 40.0))
-                    .await;
+                self.teleport(
+                    client,
+                    "cross-setup",
+                    &home,
+                    self.lane(Vec3::new(230.0, 128.0, 40.0)),
+                )
+                .await;
                 self.cross(client, "cross-east", &near, true).await;
                 self.cross(client, "cross-west", &home, false).await;
             }
@@ -536,8 +554,13 @@ impl Probe {
     /// crossing still complete (Tranquillity sends it again), and what works afterwards?
     async fn lost_crossing(&mut self, client: &Client) {
         let (home, near) = (self.opts.home.clone(), self.opts.near.clone());
-        self.teleport(client, "lost-setup", &home, Vec3::new(230.0, 128.0, 40.0))
-            .await;
+        self.teleport(
+            client,
+            "lost-setup",
+            &home,
+            self.lane(Vec3::new(230.0, 128.0, 40.0)),
+        )
+        .await;
         client.faults().drop_events("CrossedRegion", 1);
         self.cross(client, "lost-cross-east", &near, true).await;
         let left = client.faults().pending();
@@ -559,8 +582,8 @@ impl Probe {
     /// up and the box is deleted.
     async fn sit_cross(&mut self, client: &Client) {
         let (home, near) = (self.opts.home.clone(), self.opts.near.clone());
-        // somewhere along the border: other bots may be at it too
-        let y = self.spot().y;
+        // somewhere along the border: each bot on its own line, clear of the others' boxes
+        let y = self.lane(Vec3::new(240.0, 128.0, 30.0)).y;
         if !self
             .teleport(client, "sit-setup", &home, Vec3::new(240.0, y, 30.0))
             .await
@@ -706,12 +729,12 @@ impl Probe {
     /// What still works after a bad step: a local teleport, to the neighbour and back home.
     async fn after(&mut self, client: &Client, prefix: &str) {
         let (home, near) = (self.opts.home.clone(), self.opts.near.clone());
-        let middle = Vec3::new(128.0, 128.0, 30.0);
+        let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
         self.teleport(
             client,
             &format!("{prefix}-local-tp"),
             &home,
-            Vec3::new(100.0, 100.0, 30.0),
+            self.at(Vec3::new(100.0, 100.0, 30.0)),
         )
         .await;
         self.teleport(client, &format!("{prefix}-tp-to-{near}"), &near, middle)
@@ -755,11 +778,24 @@ impl Probe {
             let st = c.state();
             region_name(&st) == trip.to_region && judge::flat(st.position, to) < judge::NEAR
         };
+        // Landing is arriving: in the target region, after coming from another one or with the region's answer
+        // to a teleport within it (TeleportLocal). A crowd at the landing point shoves avatars metres apart, so
+        // one can land and never come within NEAR of the spot: that is judged by where it ends up (drifted, or
+        // bounced back if it is at the start again), not as a teleport that failed.
+        let landing = trip.from_region != trip.to_region || answer.is_ok();
+        let in_region = |c: &Client| region_name(&c.state()) == trip.to_region;
+        let mut landed: Option<Instant> = None;
         while t.elapsed() < ARRIVAL_WAIT && !at_target(client) {
+            if landing && in_region(client) {
+                let since = *landed.get_or_insert_with(Instant::now);
+                if since.elapsed() >= LANDED_SETTLE {
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let arrived = at_target(client);
-        let ms = t.elapsed();
+        let arrived = at_target(client) || (landing && in_region(client));
+        let ms = landed.map_or_else(|| t.elapsed(), |l| l.duration_since(t));
         // the user lets go of the movement keys on arrival
         let _ = client.move_bot(Move::WalkStop).await;
         let watched = Instant::now();
@@ -909,6 +945,21 @@ impl Probe {
         }
     }
 
+    /// The bot's own spot around a scenario's `base` (bot 0, or `--same-spot`: `base` itself).
+    pub(crate) fn at(&self, base: Vec3) -> Vec3 {
+        crate::spread::around(base, self.spread_index())
+    }
+
+    /// The bot's own spot on the north-south line through `base`: a crossing's start, so each bot
+    /// walks to the border on its own path.
+    pub(crate) fn lane(&self, base: Vec3) -> Vec3 {
+        crate::spread::along_y(base, self.spread_index())
+    }
+
+    fn spread_index(&self) -> usize {
+        if self.opts.same_spot { 0 } else { self.index }
+    }
+
     /// A spot of the home region away from its edges (xorshift: no dependency for this).
     fn spot(&mut self) -> Vec3 {
         let mut next = || {
@@ -949,6 +1000,10 @@ impl Probe {
                 })
                 .collect(),
             note,
+            t_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
         };
         self.records.push(r);
         if self.quiet {

@@ -84,9 +84,15 @@ impl Probe {
             return;
         }
         let (home, near) = (self.opts.home.clone(), self.opts.near.clone());
-        // both near the middle of the home region: within chat range
+        // both near the middle of the home region (the bot's own spot there, where its partner
+        // logs in): within chat range
         if !self
-            .teleport(bot, "soc-setup", &home, Vec3::new(128.0, 128.0, 30.0))
+            .teleport(
+                bot,
+                "soc-setup",
+                &home,
+                self.at(Vec3::new(128.0, 128.0, 30.0)),
+            )
             .await
         {
             return;
