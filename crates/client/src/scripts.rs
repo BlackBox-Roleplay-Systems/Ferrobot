@@ -46,6 +46,9 @@ pub struct TaskItem {
     pub name: String,
     pub owner_id: Uuid,
     pub creator_id: Uuid,
+    /// Its thumbnail, from the item's `metadata` line (LLSD XML on one line, as
+    /// `LLInventoryItem::importLegacyStream` reads it); nil when none.
+    pub thumbnail: Uuid,
 }
 
 /// A script's running state, as ScriptRunningReply tells it.
@@ -209,6 +212,12 @@ pub fn parse_task_inventory(text: &str) -> Vec<TaskItem> {
                 "name" => i.name = bar_value(line),
                 "owner_id" => i.owner_id = v.parse().unwrap_or_default(),
                 "creator_id" => i.creator_id = v.parse().unwrap_or_default(),
+                "metadata" => {
+                    let text = line.trim_start().trim_start_matches("metadata").trim();
+                    if let Ok(m) = ferro_llsd::from_xml(text.as_bytes()) {
+                        i.thumbnail = m["thumbnail"]["asset_id"].as_uuid();
+                    }
+                }
                 _ => {}
             }
         }
@@ -349,6 +358,19 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_items_thumbnail_comes_from_its_metadata_line() {
+        let text = "\tinv_object\t0\n\t{\n\tobj_id\t00000000-0000-0000-0000-000000000000\n\t}\n\
+            \tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-0000-0000-000000000005\n\
+            \t\ttype\tnotecard\n\t\tinv_type\tnotecard\n\
+            \t\tmetadata\t<?xml version=\"1.0\" encoding=\"utf-8\"?><llsd><map><key>thumbnail</key><map><key>asset_id</key><uuid>00000000-0000-0000-0000-000000000077</uuid></map></map></llsd>\n\
+            \t\tname\tNote|\n\t}\n";
+        let items = parse_task_inventory(text);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].thumbnail, Uuid::from_u128(0x77));
+        assert_eq!(items[0].name, "Note");
+    }
 
     #[test]
     fn the_save_bodies_as_the_viewer_sends_them() {

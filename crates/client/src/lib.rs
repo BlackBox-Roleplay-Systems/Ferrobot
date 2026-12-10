@@ -22,6 +22,7 @@ pub mod gesture;
 pub mod grid;
 mod group_api;
 mod inventory_api;
+pub use ais_api::{AisReply, FetchReport, ThumbnailTarget, ThumbnailUpload};
 pub use inventory_api::FolderNode;
 pub mod groups;
 pub mod inventory;
