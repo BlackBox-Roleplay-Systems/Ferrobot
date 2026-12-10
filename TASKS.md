@@ -558,10 +558,13 @@ baking: the bot says so and goes on.
   `sl_guard::OFF_COMMANDS` answers "Unavailable on this grid" (none listed: every command is
   SecondBot's, meant for Second Life); the log says once at the login that the guard is on.
   Tested on the test grid with a simulator calling itself "Second Life Server"
-- ⬜ Second Life guard, for the human to decide: a floor for FERRO_RELOG_DELAY (0 relogs at once
-  after a kick) and for FERRO_RATE_LIMIT (0 is no limit) on Second Life; whether the ChatGPT
-  service, UpdateListOfParcels (a request per unknown 4 m cell) and the mass group commands need
-  more than the rate limit there
+- 🟡 Second Life guard, the human's decisions (2026-12-10): FERRO_RELOG_DELAY is at least 10 s
+  on Second Life (0 included); FERRO_RATE_LIMIT at most 60 a minute, the shipped default (0, no
+  limit, and looser values get 60; lowered at the first command when the grid is found to be
+  Second Life only after the login); UpdateListOfParcels at most 128 cell requests 250 ms apart
+  (`parcels::ParcelSweep`; a caller may be stricter, never looser), what is known kept as
+  incomplete. Decided, no change: the ChatGPT service stays on; the mass group commands have no
+  limit beyond the rate limit. The login's log line lists what the guard changes
 
 ## Test platform
 

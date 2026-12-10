@@ -62,7 +62,8 @@ crates/
     src/grants.rs          what avatars were granted beyond the settings: AcceptNext, SetPermFlag
     src/dialogs.rs         script dialogs: kept, relayed, answered (SecondBot's DialogService)
     src/store.rs           key-value store, command history, counts, rate limit
-    src/sl_guard.rs        the Second Life guard in the bot: what is off there, the login's log line
+    src/sl_guard.rs        the Second Life guard in the bot: what is off there, the floors of the
+                           relog delay and the rate limit, the login's log line
     src/history.rs         what the bot heard: local chat, IM and group windows (SecondBot's store)
     src/smart_reply.rs     where a command's answer goes when it names a reply target
     src/inventory_updates.rs  items that come into the inventory, told to SetInventoryUpdate's targets
