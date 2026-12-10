@@ -548,6 +548,23 @@ baking: the bot says so and goes on.
 - 🟡 Rate limit on the commands that change things (FERRO_RATE_LIMIT, 60 a minute, bursts of 20;
   they wait their turn up to a minute, then "Too many commands [Retry later]")
 - 🟡 Published image with versioned tags (done in phase 1, see there)
+- 🟡 Second Life guard (`ferro_client::grid`, `sl_guard.rs`): one place decides the grid's kind
+  (`GridKind`: OpenSim, Unknown, SecondLife) from the login address before the login (hosts under
+  lindenlab.com, secondlife.com, secondlife.io; look-alikes and addresses that do not parse are
+  guarded too), made stricter afterwards by the seed capability's host and the simulator's
+  version. No setting turns it off. On a guarded grid: the client puts in no faults and drops the
+  test timeouts (FERRO_REGION_TIMEOUT, FERRO_EVENT_QUEUE_ERRORS) for the viewer's; ferro-probe
+  refuses to run, whatever the scenario, before any traffic; a command listed in
+  `sl_guard::OFF_COMMANDS` answers "Unavailable on this grid" (none listed: every command is
+  SecondBot's, meant for Second Life); the log says once at the login that the guard is on.
+  Tested on the test grid with a simulator calling itself "Second Life Server"
+- 🟡 Second Life guard, the human's decisions (2026-12-10): FERRO_RELOG_DELAY is at least 10 s
+  on Second Life (0 included); FERRO_RATE_LIMIT at most 60 a minute, the shipped default (0, no
+  limit, and looser values get 60; lowered at the first command when the grid is found to be
+  Second Life only after the login); UpdateListOfParcels at most 128 cell requests 250 ms apart
+  (`parcels::ParcelSweep`; a caller may be stricter, never looser), what is known kept as
+  incomplete. Decided, no change: the ChatGPT service stays on; the mass group commands have no
+  limit beyond the rate limit. The login's log line lists what the guard changes
 
 ## Test platform
 
@@ -657,3 +674,20 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   that refuses the object
 - ⬜ Run the probe in CI against a Tranquillity region: build the region server, four regions on
   localhost with RemoteAdmin, the probe against them
+- 🟡 Grid survey (`ferro-probe survey`, `src/survey/`): a read-only scorecard of an OpenSim grid
+  for its owner. Tier 0, no login: grid info (XML and JSON), the login address, the Hypergrid
+  helo, link_region and get_region on the grid's gatekeeper and on gatekeepers named with
+  `--hg`, the certificate on https (valid, dates, self-signed) and http/https mixed. Tier 1,
+  one ordinary login with the owner's or a visitor's account: the reply's fields, the seed asked
+  for the viewer's capability names, SimulatorFeatures, the region handshake, the simulator's
+  version, RequestRegionInfo, then the logout. A closed list of HTTP operations and UDP
+  messages, paced (`--interval-ms`), stopped at the first refusal; Second Life refused before
+  any traffic and left when the grid info or the simulator says it. Versions judged against
+  `crates/probe/data/releases.json` (dated; Tranquillity from its release notes, OpenSim from its
+  tags) in neutral words. Markdown and JSON per grid, a summary page across grids (`--grids`)
+- ⬜ Grid survey: keep `data/releases.json` up to date at each Tranquillity and OpenSim release
+  (its `updated` date shows in every scorecard)
+- ⬜ Grid survey tier 2, functional checks (rez, a script, an upload, a teleport between two
+  regions): only with the grid owner's written permission and on a region the owner names for
+  it; the extension point is beside `tier0.rs` and `tier1.rs`, behind an option that names the
+  permission. Not started

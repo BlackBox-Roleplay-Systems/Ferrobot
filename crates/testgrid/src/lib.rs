@@ -25,6 +25,8 @@ pub use region::{
 };
 mod http;
 mod login;
+mod public;
+pub use public::REGION_ID as GATEKEEPER_REGION_ID;
 pub mod parcels;
 mod region;
 pub mod smtp;
@@ -77,6 +79,24 @@ pub struct GridConfig {
     /// What uploading a sound costs, in the login reply's `account_level_benefits` (Second
     /// Life's); `None`: no benefits in the reply, as OpenSim's.
     pub sound_upload_cost: Option<i32>,
+    /// The simulator's version, in AgentMovementComplete's ChannelVersion: "Second Life Server
+    /// …" makes the grid look like Second Life to the client's guard.
+    pub simulator_version: String,
+    /// The Outskirts' ParcelProperties carry its bitmap (true): false, they carry none, so that
+    /// a sweep of the region's parcels must ask cell by cell.
+    pub parcel_bitmaps: bool,
+    /// The public grid info (`get_grid_info`): `login` and `gatekeeper` are added from the
+    /// grid's address when not given.
+    pub grid_info: Vec<(String, String)>,
+    /// What the SimulatorFeatures capability answers.
+    pub simulator_features: Llsd,
+    /// More capabilities the seed grants when asked, at addresses that answer nothing (404).
+    pub extra_caps: Vec<String>,
+    /// RegionHandshake's RegionProtocols (bit 0: server-side baking); `None` sends no
+    /// RegionInfo4 block.
+    pub region_protocols: Option<u64>,
+    /// The region answers RequestRegionInfo with RegionInfo.
+    pub region_info: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +173,33 @@ impl Default for GridConfig {
             member_data_cap: true,
             agent_profile_cap: false,
             sound_upload_cost: Some(10),
+            simulator_version: "Ferrobot Test Grid 1.0".into(),
+            parcel_bitmaps: true,
+            grid_info: vec![
+                ("gridname".into(), "Ferrobot Test Grid".into()),
+                ("gridnick".into(), "testgrid".into()),
+                ("platform".into(), "OpenSim".into()),
+            ],
+            simulator_features: ferro_llsd::llsd_map! {
+                "MeshRezEnabled" => true,
+                "MeshUploadEnabled" => true,
+                "MeshXferEnabled" => true,
+                "PhysicsMaterialsEnabled" => true,
+                "BakesOnMeshEnabled" => true,
+                "MaxAgentAttachments" => 38,
+                "AnimatedObjects" => ferro_llsd::llsd_map! {
+                    "MaxAgentAnimatedObjectAttachments" => 2,
+                    "AnimatedObjectMaxTris" => 150000,
+                },
+                "OpenSimExtras" => ferro_llsd::llsd_map! {
+                    "ExportSupported" => true,
+                    "say-range" => 20,
+                    "GridName" => "Ferrobot Test Grid",
+                },
+            },
+            extra_caps: Vec::new(),
+            region_protocols: None,
+            region_info: false,
         }
     }
 }
@@ -629,6 +676,12 @@ struct State {
     /// Uploads offered by NewFileAgentInventory and not yet sent: their request, by the id in
     /// their uploader's address.
     asset_uploads: HashMap<Uuid, Llsd>,
+    /// Every HTTP request: its method and path (the query left out).
+    http_log: Vec<(String, String)>,
+    /// Every UDP message the regions received, by name.
+    udp_log: Vec<String>,
+    /// The gatekeeper's XML-RPC methods called.
+    gatekeeper_calls: Vec<String>,
 }
 
 /// How GroupAPIv1 answers a ban POST (TestGrid::ban_replies). The change is made every time.
@@ -897,6 +950,9 @@ impl TestGrid {
                 balance: 500,
                 files: HashMap::new(),
                 asset_uploads: HashMap::new(),
+                http_log: Vec::new(),
+                udp_log: Vec::new(),
+                gatekeeper_calls: Vec::new(),
             }),
             eq_wake: Notify::new(),
         });
@@ -935,6 +991,26 @@ impl TestGrid {
     /// The handle of a region ([`FIRST_REGION`], [`SECOND_REGION`]).
     pub fn region_handle(&self, region: usize) -> u64 {
         self.shared.regions[region].handle()
+    }
+
+    /// Every HTTP request so far: method and path, without the query.
+    pub fn http_requests(&self) -> Vec<(String, String)> {
+        self.shared.state().http_log.clone()
+    }
+
+    /// Every UDP message the regions received so far, by name, acks included.
+    pub fn udp_messages(&self) -> Vec<String> {
+        self.shared.state().udp_log.clone()
+    }
+
+    /// The gatekeeper's XML-RPC methods called so far.
+    pub fn gatekeeper_calls(&self) -> Vec<String> {
+        self.shared.state().gatekeeper_calls.clone()
+    }
+
+    /// The grid's base address, where get_grid_info and the gatekeeper answer.
+    pub fn base_uri(&self) -> String {
+        format!("http://{}/", self.shared.http_addr)
     }
 
     /// Everything seen so far.

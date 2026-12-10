@@ -144,6 +144,8 @@ impl Probe {
     /// avatar), at the middle of `region`.
     async fn login_as(&mut self, what: &str, user: &str, region: &str) -> Option<Online> {
         let (client, mut network) = Client::new(self.http.clone());
+        // main refused Second Life already; the client's guard keeps its faults off there too
+        client.set_grid(ferro_client::GridKind::from_login_uri(&self.opts.login_uri));
         network.set_neighbours(self.opts.neighbours);
         let mut events = client.subscribe();
         let req = self.login_request_for(user, region);

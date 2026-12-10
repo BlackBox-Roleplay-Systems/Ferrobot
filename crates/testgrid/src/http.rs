@@ -20,6 +20,7 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl Response {
@@ -28,6 +29,7 @@ impl Response {
             status,
             content_type,
             body: body.into(),
+            headers: Vec::new(),
         }
     }
 
@@ -55,7 +57,11 @@ async fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
             return;
         }
     };
-    let resp = route(&shared, req).await;
+    let head = req.method == "HEAD";
+    let mut resp = route(&shared, req).await;
+    if head {
+        resp.body.clear();
+    }
     let reason = match resp.status {
         200 => "OK",
         404 => "Not Found",
@@ -63,8 +69,13 @@ async fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
         502 => "Bad Gateway",
         _ => "Error",
     };
+    let extra: String = resp
+        .headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
         resp.status,
         resp.content_type,
         resp.body.len()
@@ -86,6 +97,19 @@ async fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
 
 async fn route(shared: &Arc<Shared>, req: Request) -> Response {
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
+    shared
+        .state()
+        .http_log
+        .push((req.method.clone(), path.to_owned()));
+    match (req.method.as_str(), path) {
+        ("GET", "/get_grid_info") => return crate::public::get_grid_info(shared),
+        ("GET", "/json_grid_info") => return crate::public::json_grid_info(shared),
+        ("GET" | "HEAD", "/helo" | "/helo/") => return crate::public::helo(),
+        ("POST", "/") => return crate::public::gatekeeper(shared, &req.body),
+        // the login address answers a GET as OpenSim's does: nothing to see
+        ("GET" | "HEAD", "/" | "/login.cgi") => return Response::status(405),
+        _ => {}
+    }
     if path == "/login.cgi" {
         if req.method != "POST" {
             return Response::status(405);

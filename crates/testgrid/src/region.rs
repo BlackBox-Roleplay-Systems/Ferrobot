@@ -98,6 +98,9 @@ impl Region {
             log::debug!("testgrid region: bad packet from {from}");
             return;
         };
+        if let Some(info) = ferro_msg::message_info(pkt.id) {
+            self.shared.state().udp_log.push(info.name.to_owned());
+        }
         // a UseCircuitCode always opens a fresh circuit: an agent that comes back after a
         // teleport finds its old one gone
         if pkt.id == UseCircuitCode::ID {
@@ -127,6 +130,19 @@ impl Region {
             }
         } else if id == CompletePingCheck::ID {
             self.shared.saw(Seen::CompletePingCheck { session: n });
+        } else if id == RequestRegionInfo::ID {
+            if self.shared.cfg.region_info {
+                let mut m = RegionInfo::default();
+                m.region_info.sim_name = str_field(&self.shared.regions[self.index].name);
+                m.region_info.max_agents = 40;
+                m.region_info.sim_access = 13;
+                m.region_info.water_height = 20.0;
+                m.region_info2.product_name = str_field("Estate / Full Region");
+                m.region_info2.max_agents32 = 40;
+                m.region_info2.hard_max_agents = 100;
+                m.region_info2.hard_max_objects = 45000;
+                self.send(from, &m, true);
+            }
         } else if id == CompleteAgentMovement::ID {
             self.shared.saw(Seen::CompleteAgentMovement {
                 session: n,
@@ -302,6 +318,12 @@ impl Region {
         h.region_info2.region_id = Uuid::from_u128(0x2e61_0000 + self.index as u128);
         h.region_info.water_height = 20.0;
         h.region_info2.region_id = Uuid::new_v4();
+        if let Some(protocols) = self.shared.cfg.region_protocols {
+            h.region_info4 = vec![region_handshake::RegionInfo4 {
+                region_flags_extended: 0,
+                region_protocols: protocols,
+            }];
+        }
         self.send(from, &h, true);
     }
 
@@ -340,7 +362,7 @@ impl Region {
             .map_or(ARRIVAL, |s| s.arrival);
         m.data.look_at = Vec3::X;
         m.data.region_handle = self.shared.regions[self.index].handle();
-        m.sim_data.channel_version = str_field("Ferrobot Test Grid 1.0");
+        m.sim_data.channel_version = str_field(&self.shared.cfg.simulator_version);
         let at = m.data.position;
         self.send(to, &m, true);
         self.avatar_update(to, at, 0);
@@ -788,7 +810,11 @@ impl Region {
                         .parcel
                         .properties(sequence, self.shared.agent_id)
                 } else {
-                    crate::parcels::outskirts(sequence, self.shared.agent_id)
+                    crate::parcels::outskirts(
+                        sequence,
+                        self.shared.agent_id,
+                        self.shared.cfg.parcel_bitmaps,
+                    )
                 };
                 self.shared.queue_event(n, "ParcelProperties", body);
             }

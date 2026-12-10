@@ -13,6 +13,8 @@ crates/
   client/     ferro-client the Second Life client, as a library: no settings, no HTTP API
     src/lib.rs             Client: requests with replies, events, state; Network: the network task
     src/login.rs           XML-RPC login (login_to_simulator), the home location
+    src/grid.rs            what kind of grid this is (GridKind: OpenSim, Unknown, SecondLife), for
+                           the Second Life guard: from the login address, then stricter from the grid
     src/xmlrpc.rs          the XML-RPC codec of the login
     src/circuit.rs         reliable UDP circuit: sequence numbers, acks, resends, duplicates
     src/caps.rs            the seed capability and the EventQueueGet long poll
@@ -60,6 +62,8 @@ crates/
     src/grants.rs          what avatars were granted beyond the settings: AcceptNext, SetPermFlag
     src/dialogs.rs         script dialogs: kept, relayed, answered (SecondBot's DialogService)
     src/store.rs           key-value store, command history, counts, rate limit
+    src/sl_guard.rs        the Second Life guard in the bot: what is off there, the floors of the
+                           relog delay and the rate limit, the login's log line
     src/history.rs         what the bot heard: local chat, IM and group windows (SecondBot's store)
     src/smart_reply.rs     where a command's answer goes when it names a reply target
     src/inventory_updates.rs  items that come into the inventory, told to SetInventoryUpdate's targets
@@ -89,6 +93,14 @@ crates/
     src/scenarios/scripts.rs  a script saved, put in a box, run, touched, a dialog, stop, start,
                            reset, a compile error
     src/admin.rs           OpenSim's RemoteAdmin: accounts for the bots, region restarts
+    src/survey/            `ferro-probe survey`, a read-only scorecard of a grid for its owner:
+                           mod.rs (options, grids file, the run), wire.rs (the closed list of
+                           HTTP reads, paced), tier0.rs (grid info, helo, Hypergrid links, TLS),
+                           tier1.rs (one login: seed, SimulatorFeatures, handshake, logout, on a
+                           closed list of UDP messages), tls.rs (a certificate's dates),
+                           viewer.rs (the viewer's login options and capability names),
+                           releases.rs and data/releases.json (the dated release table),
+                           scorecard.rs (the verdicts, Markdown and JSON)
     src/judge.rs           a teleport's verdict, from where the avatar is afterwards
     src/report.rs          one JSON line per step, the table
   testgrid/   ferro-testgrid  a fake grid on localhost, for tests (ROADMAP phase 1)

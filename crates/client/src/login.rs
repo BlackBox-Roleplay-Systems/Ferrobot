@@ -263,7 +263,39 @@ pub fn version() -> String {
     format!("{}.0", env!("CARGO_PKG_VERSION"))
 }
 
-fn build_params(req: &LoginRequest) -> Llsd {
+/// What a login says about the client, beyond the account: its channel and version, and the
+/// options it asks the login reply to carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginOptions {
+    pub channel: String,
+    /// "major.minor.patch.build".
+    pub version: String,
+    pub options: Vec<String>,
+}
+
+impl Default for LoginOptions {
+    /// The bot's: its channel and version, and what a bot needs: its inventory root, its buddies
+    /// and display names.
+    fn default() -> Self {
+        LoginOptions {
+            channel: CHANNEL.into(),
+            version: version(),
+            options: [
+                "inventory-root",
+                "buddy-list",
+                "display_names",
+                "adult_compliant",
+                "max-agent-groups",
+                "login-flags",
+            ]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+        }
+    }
+}
+
+fn build_params_with(req: &LoginRequest, with: &LoginOptions) -> Llsd {
     let (first, last) = split_username(&req.username);
     let mut p = Map::new();
     p.insert("first".into(), first.into());
@@ -273,8 +305,8 @@ fn build_params(req: &LoginRequest) -> Llsd {
         hash_password(&req.password, is_linden_login(&req.login_uri)).into(),
     );
     p.insert("start".into(), req.start.to_login_string().into());
-    p.insert("channel".into(), CHANNEL.into());
-    p.insert("version".into(), version().into());
+    p.insert("channel".into(), with.channel.clone().into());
+    p.insert("version".into(), with.version.clone().into());
     p.insert("platform".into(), "lnx".into());
     let platform_version = linux_version();
     if !platform_version.is_empty() {
@@ -296,18 +328,11 @@ fn build_params(req: &LoginRequest) -> Llsd {
     p.insert("extended_errors".into(), true.into());
     p.insert("token".into(), "".into());
     p.insert("mfa_hash".into(), "".into());
-    // What a bot needs: its inventory root, its buddies and display names.
-    let options: Vec<Llsd> = [
-        "inventory-root",
-        "buddy-list",
-        "display_names",
-        "adult_compliant",
-        "max-agent-groups",
-        "login-flags",
-    ]
-    .iter()
-    .map(|s| Llsd::from(*s))
-    .collect();
+    let options: Vec<Llsd> = with
+        .options
+        .iter()
+        .map(|s| Llsd::from(s.as_str()))
+        .collect();
     p.insert("options".into(), Llsd::Array(options));
     Llsd::Map(p)
 }
@@ -380,9 +405,21 @@ pub async fn login(
     http: &reqwest::Client,
     req: &LoginRequest,
 ) -> Result<LoginResponse, LoginError> {
+    login_with(http, req, &LoginOptions::default())
+        .await
+        .map(|(resp, _)| resp)
+}
+
+/// [`login`] with the client's own channel, version and options; the reply comes whole too, for
+/// what [`LoginResponse`] leaves out. It holds the session's secrets: never log it.
+pub async fn login_with(
+    http: &reqwest::Client,
+    req: &LoginRequest,
+    with: &LoginOptions,
+) -> Result<(LoginResponse, Llsd), LoginError> {
     let mut uri = req.login_uri.clone();
     let mut method = "login_to_simulator".to_owned();
-    let params = build_params(req);
+    let params = build_params_with(req, with);
     for _attempt in 0..5 {
         let body = xmlrpc::build_call(&method, &params);
         let resp = http
@@ -418,7 +455,7 @@ pub async fn login(
         }
         let v = xmlrpc::parse_response(&bytes)?;
         match v["login"].to_string_value().as_str() {
-            "true" => return parse_success(&v),
+            "true" => return parse_success(&v).map(|resp| (resp, v)),
             "indeterminate" => {
                 let next = v["next_url"].as_str();
                 if next.is_empty() {
@@ -521,6 +558,30 @@ mod tests {
         assert!(!may_follow("https://grid.example/", "ftp://grid.example/"));
     }
 
+    /// A login to an OpenSim grid is never sent on to Second Life, by a redirect or an
+    /// "indeterminate" answer: the guard decided from the login address stays true.
+    #[test]
+    fn an_opensim_login_is_never_sent_on_to_second_life() {
+        use crate::grid::GridKind;
+        let from = "http://127.0.0.1:9000/";
+        assert_eq!(GridKind::from_login_uri(from), GridKind::OpenSim);
+        for to in [
+            SL_MAIN_GRID,
+            "https://login.aditi.lindenlab.com/cgi-bin/login.cgi",
+            "https://id.secondlife.com/",
+            "http://127.0.0.1.secondlife.io:9000/",
+        ] {
+            assert!(!may_follow(from, to), "{to}");
+            assert_eq!(GridKind::from_login_uri(to), GridKind::SecondLife, "{to}");
+        }
+        // from one Linden login server to another: Second Life all along
+        assert!(may_follow(
+            SL_MAIN_GRID,
+            "https://login2.agni.lindenlab.com/cgi-bin/login.cgi"
+        ));
+        assert!(GridKind::from_login_uri(SL_MAIN_GRID).guarded());
+    }
+
     #[test]
     fn device_ids_are_steady_per_account() {
         assert_eq!(device_id("mac", "Some Bot"), device_id("mac", " some bot "));
@@ -537,13 +598,33 @@ mod tests {
             password: "x".into(),
             start: StartLocation::Home,
         };
-        let p = build_params(&req);
+        let p = build_params_with(&req, &LoginOptions::default());
         assert_eq!(p["first"].as_str(), "synthetic");
         assert_eq!(p["last"].as_str(), "Resident");
         assert_eq!(p["channel"].as_str(), CHANNEL);
         assert_eq!(p["start"].as_str(), "home");
         assert_eq!(p["passwd"].as_str(), hash_password("x", true));
         assert_eq!(version().split('.').count(), 4);
+    }
+
+    #[test]
+    fn login_params_of_another_client() {
+        let req = LoginRequest {
+            login_uri: "http://127.0.0.1:9000/".into(),
+            username: "Test Bot".into(),
+            password: "x".into(),
+            start: StartLocation::Last,
+        };
+        let with = LoginOptions {
+            channel: "Ferrobot Grid Survey".into(),
+            version: "0.1.0.0".into(),
+            options: vec!["inventory-skeleton".into(), "map-server-url".into()],
+        };
+        let p = build_params_with(&req, &with);
+        assert_eq!(p["channel"].as_str(), "Ferrobot Grid Survey");
+        assert_eq!(p["version"].as_str(), "0.1.0.0");
+        assert_eq!(p["options"].as_array().len(), 2);
+        assert_eq!(p["options"][1].as_str(), "map-server-url");
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub async fn handle(
     }
     match (name, method) {
         ("seed", "POST") => seed(shared, n, region, body),
+        ("simfeatures", "GET") => llsd_reply(&shared.cfg.simulator_features),
         ("eq", "POST") => event_queue(shared, n, region).await,
         ("displaynames", "GET") => display_names(shared, n, query),
         ("groupmemberdata", "POST") => member_data(shared, body),
@@ -424,6 +425,25 @@ fn seed(shared: &Arc<Shared>, n: u32, region: usize, body: &[u8]) -> Response {
             "AgentProfile".into(),
             format!("http://{}/cap/{n}/{region}/agentprofile", shared.http_addr).into(),
         );
+    }
+    if caps.iter().any(|c| c == "SimulatorFeatures") {
+        m.insert(
+            "SimulatorFeatures".into(),
+            format!("http://{}/cap/{n}/{region}/simfeatures", shared.http_addr).into(),
+        );
+    }
+    for cap in &shared.cfg.extra_caps {
+        if caps.iter().any(|c| c == cap) && !m.contains_key(cap) {
+            m.insert(
+                cap.clone(),
+                format!(
+                    "http://{}/cap/{n}/{region}/x-{}",
+                    shared.http_addr,
+                    cap.to_ascii_lowercase()
+                )
+                .into(),
+            );
+        }
     }
     if caps.iter().any(|c| c == "UpdateAvatarAppearance") {
         m.insert(
