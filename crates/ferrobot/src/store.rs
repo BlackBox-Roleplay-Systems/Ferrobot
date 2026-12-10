@@ -55,13 +55,21 @@ impl Store {
     /// The rate limit held to at most `per_minute` (the Second Life guard's floor): true when
     /// that lowered it.
     pub fn limit_to(&self, per_minute: u32) -> bool {
-        let was = self
-            .per_minute
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
-                (now == 0 || now > per_minute).then_some(per_minute)
-            });
-        let Ok(was) = was else {
-            return false;
+        // a compare-and-swap loop: `fetch_update` is deprecated on newer toolchains
+        let mut now = self.per_minute.load(Ordering::Relaxed);
+        let was = loop {
+            if now != 0 && now <= per_minute {
+                return false;
+            }
+            match self.per_minute.compare_exchange_weak(
+                now,
+                per_minute,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(previous) => break previous,
+                Err(current) => now = current,
+            }
         };
         let burst = f64::from(per_minute.min(20));
         let mut i = self.lock();
