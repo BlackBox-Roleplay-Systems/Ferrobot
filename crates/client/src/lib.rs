@@ -17,6 +17,7 @@ pub mod events;
 #[cfg(feature = "faults")]
 pub mod faults;
 pub mod gesture;
+pub mod grid;
 mod group_api;
 mod inventory_api;
 pub use inventory_api::FolderNode;
@@ -44,6 +45,7 @@ pub mod wearable;
 mod xmlrpc;
 
 pub use events::{ChatMessage, Event, InstantMessage, ScriptDialog};
+pub use grid::GridKind;
 pub use login::{LoginError, LoginRequest, LoginResponse, StartLocation};
 pub use names::DisplayName;
 pub use network::{End, Network, Timeouts};
@@ -308,6 +310,26 @@ impl Shared {
         // no subscriber is not an error
         let _ = self.events.send(e);
     }
+
+    /// Adds what was learnt of the grid's kind: it only ever gets stricter. Says so in the log
+    /// when the guard comes on.
+    pub fn learn_grid(&self, learnt: GridKind, from: &str) {
+        let mut st = self.state_mut();
+        let was = st.grid;
+        st.grid = was.confirmed(learnt);
+        if st.grid != was {
+            log::warn!(
+                "Second Life guard: {from} says this is {}; what must not run there is off",
+                st.grid
+            );
+        }
+    }
+
+    /// Faults are put in only on a grid known to be OpenSim, never on Second Life.
+    #[cfg(feature = "faults")]
+    pub fn faults_on(&self) -> bool {
+        self.state().grid == GridKind::OpenSim
+    }
 }
 
 #[derive(Clone)]
@@ -344,6 +366,23 @@ impl Client {
     #[cfg(feature = "faults")]
     pub fn faults(&self) -> &faults::Faults {
         &self.shared.faults
+    }
+
+    /// What kind of grid the login address names (`GridKind::from_login_uri`): set before the
+    /// login, from the address the login goes to. It is never made less strict: a client told
+    /// Second Life stays guarded.
+    pub fn set_grid(&self, kind: GridKind) {
+        let mut st = self.shared.state_mut();
+        st.grid = if st.grid == GridKind::Unknown && st.logins == 0 {
+            kind
+        } else {
+            st.grid.confirmed(kind)
+        };
+    }
+
+    /// The grid's kind, as far as it is known (`GridKind::Unknown` until `set_grid`).
+    pub fn grid(&self) -> GridKind {
+        self.shared.state().grid
     }
 
     /// Everything the client reports from now on.

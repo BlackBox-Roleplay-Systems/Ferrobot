@@ -340,7 +340,7 @@ impl Region {
             .map_or(ARRIVAL, |s| s.arrival);
         m.data.look_at = Vec3::X;
         m.data.region_handle = self.shared.regions[self.index].handle();
-        m.sim_data.channel_version = str_field("Ferrobot Test Grid 1.0");
+        m.sim_data.channel_version = str_field(&self.shared.cfg.simulator_version);
         let at = m.data.position;
         self.send(to, &m, true);
         self.avatar_update(to, at, 0);

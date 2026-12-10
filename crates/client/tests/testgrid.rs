@@ -952,6 +952,8 @@ async fn a_move_never_confirmed_goes_back_when_the_wait_expires() {
         .expect("the test grid starts");
     let http = reqwest::Client::new();
     let (client, mut network) = Client::new(http.clone());
+    // shorter timeouts are for an OpenSim grid only (the grid guard)
+    client.set_grid(ferro_client::GridKind::from_login_uri(&grid.login_uri()));
     network.set_timeouts(ferro_client::Timeouts {
         transit: Duration::from_secs(2),
         ..Default::default()
