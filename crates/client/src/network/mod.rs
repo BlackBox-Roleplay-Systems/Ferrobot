@@ -201,6 +201,8 @@ impl Network {
             st.mute_list = None;
             st.away = false;
             st.inventory_root = login.inventory_root;
+            st.library_root = login.library_root;
+            st.library_owner = login.library_owner;
             st.agent_appearance_service = login.agent_appearance_service.clone();
             st.sound_upload_cost = login.sound_upload_cost;
         }
@@ -1324,6 +1326,9 @@ impl Session<'_> {
                         .map_err(|e| format!("AgentPreferences: {e}"));
                     let _ = reply.send(answer);
                 });
+            }
+            Request::Capability { name, reply } => {
+                let _ = reply.send(self.caps.get(name).cloned());
             }
             Request::ViewerAsset { kind, asset, reply } => {
                 // LLViewerAssetStorage: GET <ViewerAsset>?<kind>=<asset>
@@ -2693,6 +2698,8 @@ mod tests {
             message: String::new(),
             secure_session_id: uuid::Uuid::from_u128(4),
             inventory_root: uuid::Uuid::nil(),
+            library_root: uuid::Uuid::nil(),
+            library_owner: uuid::Uuid::nil(),
             sound_upload_cost: None,
             agent_appearance_service: None,
             home: None,
