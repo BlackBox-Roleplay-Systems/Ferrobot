@@ -517,6 +517,10 @@ async fn builtin(ctx: &Ctx, caller: Caller, name: &str, args: &[String]) -> (boo
     } else {
         args
     };
+    if let Some(why) = crate::sl_guard::command_off(client.grid(), command) {
+        log::warn!("{command}: {why}");
+        return (true, reply::failure(command, &why, shown));
+    }
     if CHANGING.contains(&command) && !ctx.store.admit(PATIENCE).await {
         log::warn!("{command}: too many commands, refused");
         let answer = reply::failure(command, "Too many commands [Retry later]", shown);

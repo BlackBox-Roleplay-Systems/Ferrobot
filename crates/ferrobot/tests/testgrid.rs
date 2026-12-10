@@ -398,6 +398,43 @@ async fn an_event_queue_that_fails_is_given_up_then_the_bot_logs_in_again() {
     assert_eq!(bot.exit_code().await, 0, "{}", bot.log());
 }
 
+/// On a grid that says it is Second Life (its simulator's version), the guard comes on at the
+/// arrival, says so once, and the test timeouts are dropped for the viewer's: a region silent for
+/// longer than FERRO_REGION_TIMEOUT is not given up. On the OpenSim test grid the same setting
+/// ends the session (the tests above).
+#[tokio::test]
+async fn on_a_second_life_looking_grid_test_timeouts_are_off() {
+    let grid = TestGrid::start(GridConfig {
+        simulator_version: "Second Life Server 2026.11.20.123456".into(),
+        ..GridConfig::default()
+    })
+    .await
+    .expect("the test grid starts");
+    let mut bot = Bot::start(&grid, &[("FERRO_REGION_TIMEOUT", "2")]);
+    arrived(&grid, &bot, 1).await;
+    bot.wait_log("Second Life guard: the simulator's version says this is Second Life")
+        .await;
+    grid.silence_region();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let log = bot.log();
+    assert!(!log.contains("connection lost"), "{log}");
+    assert_eq!(log.matches("Second Life guard").count(), 1, "{log}");
+    assert_eq!(grid.count(|s| matches!(s, Seen::Login { .. })), 1);
+    bot.terminate();
+    let _ = bot.exit_code().await;
+}
+
+/// On the OpenSim test grid the guard stays off and says nothing.
+#[tokio::test]
+async fn on_opensim_the_guard_stays_off() {
+    let grid = grid().await;
+    let mut bot = Bot::start(&grid, &[]);
+    arrived(&grid, &bot, 1).await;
+    bot.terminate();
+    assert_eq!(bot.exit_code().await, 0, "{}", bot.log());
+    assert!(!bot.log().contains("Second Life guard"), "{}", bot.log());
+}
+
 /// Without relog, a lost region ends the bot with exit code 1, as a kick does.
 #[tokio::test]
 async fn without_relog_a_silent_region_ends_the_bot() {

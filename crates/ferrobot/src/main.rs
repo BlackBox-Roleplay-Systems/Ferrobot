@@ -15,6 +15,7 @@ mod on_event;
 mod rabbit;
 mod rlv;
 mod services;
+mod sl_guard;
 mod smart_reply;
 mod store;
 
@@ -68,6 +69,8 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let (client, mut network) = Client::new(http.clone());
+    // the Second Life guard, decided before the login from the login address alone
+    client.set_grid(ferro_client::GridKind::from_login_uri(&cfg.login_uri));
     network.set_timeouts(cfg.timeouts);
     network.set_neighbours(cfg.neighbours);
     // Each service's subscription is made here, before its task runs and before the login: a
@@ -249,13 +252,14 @@ async fn main() -> std::process::ExitCode {
         (None, true) => log::warn!("HTTP API off: no shared secret (FERRO_SHARED_SECRET)"),
         (_, false) => log::info!("HTTP API off"),
     }
-    std::process::ExitCode::from(run(&cfg, &http, &mut network, stop_rx).await)
+    std::process::ExitCode::from(run(&cfg, &http, &client, &mut network, stop_rx).await)
 }
 
 /// Log in, run the session, and log in again when it ends, as the settings say.
 async fn run(
     cfg: &Config,
     http: &reqwest::Client,
+    client: &Client,
     network: &mut Network,
     mut stop: watch::Receiver<bool>,
 ) -> u8 {
@@ -266,6 +270,9 @@ async fn run(
         start: cfg.start.clone(),
     };
     let mut failures = 0u32;
+    if let Some(line) = sl_guard::announce(client.grid()) {
+        log::warn!("{line}");
+    }
     loop {
         if *stop.borrow() {
             return 0;
