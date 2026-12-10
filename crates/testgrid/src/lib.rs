@@ -13,6 +13,7 @@
 //! closed circuit, a region gone silent, a failing event queue. Each feature that talks to a
 //! region adds what it needs here (ROADMAP phase 1).
 
+mod ais;
 mod caps;
 pub mod discord;
 mod groups;
@@ -83,6 +84,8 @@ pub struct GridConfig {
     /// The Outskirts' ParcelProperties carry its bitmap (true): false, they carry none, so that
     /// a sweep of the region's parcels must ask cell by cell.
     pub parcel_bitmaps: bool,
+    /// Whether the seed grants `InventoryAPIv3` (AIS v3, [`ais`]); off, as on a grid without it.
+    pub ais: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +164,7 @@ impl Default for GridConfig {
             sound_upload_cost: Some(10),
             simulator_version: "Ferrobot Test Grid 1.0".into(),
             parcel_bitmaps: true,
+            ais: false,
         }
     }
 }
@@ -630,6 +634,8 @@ struct State {
     ban_reply: BanReply,
     /// The bot's inventory.
     inventory: inventory::Inventory,
+    /// What AIS keeps besides it: versions, metadata, receipts.
+    ais: ais::AisState,
     /// The bot's L$.
     balance: i32,
     /// Files on the grid's web server (`/files/<name>`), for the commands that download one.
@@ -902,6 +908,7 @@ impl TestGrid {
                 active_group,
                 bans: HashMap::new(),
                 inventory: inventory::Inventory::default(),
+                ais: ais::AisState::default(),
                 balance: 500,
                 files: HashMap::new(),
                 asset_uploads: HashMap::new(),
