@@ -13,6 +13,8 @@ crates/
   client/     ferro-client the Second Life client, as a library: no settings, no HTTP API
     src/lib.rs             Client: requests with replies, events, state; Network: the network task
     src/login.rs           XML-RPC login (login_to_simulator), the home location
+    src/grid.rs            what kind of grid this is (GridKind: OpenSim, Unknown, SecondLife), for
+                           the Second Life guard: from the login address, then stricter from the grid
     src/xmlrpc.rs          the XML-RPC codec of the login
     src/circuit.rs         reliable UDP circuit: sequence numbers, acks, resends, duplicates
     src/caps.rs            the seed capability and the EventQueueGet long poll
@@ -60,6 +62,7 @@ crates/
     src/grants.rs          what avatars were granted beyond the settings: AcceptNext, SetPermFlag
     src/dialogs.rs         script dialogs: kept, relayed, answered (SecondBot's DialogService)
     src/store.rs           key-value store, command history, counts, rate limit
+    src/sl_guard.rs        the Second Life guard in the bot: what is off there, the login's log line
     src/history.rs         what the bot heard: local chat, IM and group windows (SecondBot's store)
     src/smart_reply.rs     where a command's answer goes when it names a reply target
     src/inventory_updates.rs  items that come into the inventory, told to SetInventoryUpdate's targets

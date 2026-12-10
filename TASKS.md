@@ -548,6 +548,20 @@ baking: the bot says so and goes on.
 - 🟡 Rate limit on the commands that change things (FERRO_RATE_LIMIT, 60 a minute, bursts of 20;
   they wait their turn up to a minute, then "Too many commands [Retry later]")
 - 🟡 Published image with versioned tags (done in phase 1, see there)
+- 🟡 Second Life guard (`ferro_client::grid`, `sl_guard.rs`): one place decides the grid's kind
+  (`GridKind`: OpenSim, Unknown, SecondLife) from the login address before the login (hosts under
+  lindenlab.com, secondlife.com, secondlife.io; look-alikes and addresses that do not parse are
+  guarded too), made stricter afterwards by the seed capability's host and the simulator's
+  version. No setting turns it off. On a guarded grid: the client puts in no faults and drops the
+  test timeouts (FERRO_REGION_TIMEOUT, FERRO_EVENT_QUEUE_ERRORS) for the viewer's; ferro-probe
+  refuses to run, whatever the scenario, before any traffic; a command listed in
+  `sl_guard::OFF_COMMANDS` answers "Unavailable on this grid" (none listed: every command is
+  SecondBot's, meant for Second Life); the log says once at the login that the guard is on.
+  Tested on the test grid with a simulator calling itself "Second Life Server"
+- ⬜ Second Life guard, for the human to decide: a floor for FERRO_RELOG_DELAY (0 relogs at once
+  after a kick) and for FERRO_RATE_LIMIT (0 is no limit) on Second Life; whether the ChatGPT
+  service, UpdateListOfParcels (a request per unknown 4 m cell) and the mass group commands need
+  more than the rate limit there
 
 ## Test platform
 
