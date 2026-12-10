@@ -93,6 +93,14 @@ crates/
     src/scenarios/scripts.rs  a script saved, put in a box, run, touched, a dialog, stop, start,
                            reset, a compile error
     src/admin.rs           OpenSim's RemoteAdmin: accounts for the bots, region restarts
+    src/survey/            `ferro-probe survey`, a read-only scorecard of a grid for its owner:
+                           mod.rs (options, grids file, the run), wire.rs (the closed list of
+                           HTTP reads, paced), tier0.rs (grid info, helo, Hypergrid links, TLS),
+                           tier1.rs (one login: seed, SimulatorFeatures, handshake, logout, on a
+                           closed list of UDP messages), tls.rs (a certificate's dates),
+                           viewer.rs (the viewer's login options and capability names),
+                           releases.rs and data/releases.json (the dated release table),
+                           scorecard.rs (the verdicts, Markdown and JSON)
     src/judge.rs           a teleport's verdict, from where the avatar is afterwards
     src/report.rs          one JSON line per step, the table
   testgrid/   ferro-testgrid  a fake grid on localhost, for tests (ROADMAP phase 1)
