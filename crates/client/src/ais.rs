@@ -901,7 +901,7 @@ impl Update<'_> {
 
     fn parse_item(&mut self, v: &Llsd) {
         let id = v["item_id"].as_uuid();
-        let curr = self.model.items.get(&id).is_some();
+        let curr = self.model.items.contains_key(&id);
         let item = Item::read(self.current_item(id), v);
         if self.fetch {
             if item.parent.is_nil() {
@@ -919,7 +919,7 @@ impl Update<'_> {
 
     fn parse_link(&mut self, v: &Llsd, depth: i32) {
         let id = v["item_id"].as_uuid();
-        let curr = self.model.items.get(&id).is_some();
+        let curr = self.model.items.contains_key(&id);
         let mut link = Item::read(self.current_item(id), v);
         if self.fetch || !curr {
             // the viewer overwrites a link's permissions and sale info with defaults
