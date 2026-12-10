@@ -380,10 +380,11 @@ pub async fn survey_grid(
         card.requests = wire.calls();
         return card;
     }
-    // the grid's own gatekeeper and default region, then the links asked for
-    let mut targets = vec![(t0.gatekeeper.clone(), String::new())];
-    targets.extend(grid.hg.iter().filter_map(|t| tier0::parse_hg_target(t)));
-    for (gate, region) in targets {
+    // the grid's own gatekeeper and its default region, then the links asked for
+    let mut own = tier0::hg_link(&wire, &t0.gatekeeper, "").await;
+    own.own_default = true;
+    t0.links.push(own);
+    for (gate, region) in grid.hg.iter().filter_map(|t| tier0::parse_hg_target(t)) {
         t0.links.push(tier0::hg_link(&wire, &gate, &region).await);
     }
     let mut stopped = None;
@@ -419,6 +420,18 @@ pub async fn survey_grid(
         },
         _ => None,
     };
+    // the region the login arrived in, through the grid's own gatekeeper, as a visitor would ask
+    // for it by name
+    if let Some(name) = t1
+        .as_ref()
+        .and_then(|t| t.region.handshake.as_ref())
+        .map(|h| h.name.clone())
+        .filter(|n| !n.is_empty())
+        && stopped.is_none()
+    {
+        t0.links
+            .push(tier0::hg_link(&wire, &t0.gatekeeper, &name).await);
+    }
     let mut card = scorecard::build(
         table,
         &label,

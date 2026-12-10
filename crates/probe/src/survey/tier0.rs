@@ -52,6 +52,9 @@ pub struct HgLink {
     /// get_region: the region's size and whether it gave an address, or why it failed.
     pub get: Option<Result<String, String>>,
     pub get_ms: u64,
+    /// The grid's own gatekeeper asked for its default region: a refusal means it names none
+    /// for Hypergrid visitors, which is the owner's choice.
+    pub own_default: bool,
 }
 
 impl Default for Tier0 {
@@ -79,6 +82,7 @@ impl Default for HgLink {
             link_ms: 0,
             get: None,
             get_ms: 0,
+            own_default: false,
         }
     }
 }
