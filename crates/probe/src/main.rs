@@ -13,6 +13,7 @@ mod options;
 mod report;
 mod scenarios;
 mod spread;
+mod survey;
 
 use options::Options;
 use std::process::ExitCode;
@@ -22,6 +23,9 @@ use std::sync::{Arc, Mutex};
 async fn main() -> ExitCode {
     // the client's own log goes to stderr, quiet unless asked (RUST_LOG)
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    if std::env::args().nth(1).as_deref() == Some("survey") {
+        return survey::main(std::env::args().skip(2)).await;
+    }
     let opts = match Options::parse(std::env::args().skip(1)) {
         Ok(o) => Arc::new(o),
         Err(e) => {
