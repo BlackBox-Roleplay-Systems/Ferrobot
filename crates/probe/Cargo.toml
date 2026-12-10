@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 # the faults are what the probe is for: lost events and messages, put in on purpose
 ferro-client = { path = "../client", features = ["faults"] }
+ferro-llsd = { path = "../llsd" }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 glam = "0.34.1"
 log = "0.4.34"

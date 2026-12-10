@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod ais;
 mod bake;
 mod bom;
 mod group_admin;
@@ -121,6 +122,7 @@ impl Probe {
                 Scenario::Bake => self.bake(on).await,
                 Scenario::Objects => self.objects(on).await,
                 Scenario::Inventory => self.inventory(on).await,
+                Scenario::Ais => self.ais(on).await,
                 _ => {
                     self.scenario(&on.client, scenario).await;
                     continue;
@@ -486,7 +488,8 @@ impl Probe {
             | Scenario::Kick
             | Scenario::Bake
             | Scenario::Objects
-            | Scenario::Inventory => {}
+            | Scenario::Inventory
+            | Scenario::Ais => {}
             Scenario::Unreachable => {
                 let unreachable = o.unreachable.clone();
                 self.refused(

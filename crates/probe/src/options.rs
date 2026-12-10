@@ -141,6 +141,12 @@ pub enum Scenario {
     /// A script saved, put into a box, run, touched, a dialog answered, stopped, started,
     /// reset, saved again in the box, and a compile error reported.
     Scripts,
+    /// AIS v3 as the viewer drives it, through Tranquillity's operator checklist (checks 1 to
+    /// 20): an empty-cache fetch, renames, deletes, Empty Trash, a library copy, an outfit, a
+    /// wearable saved, thumbnails, favorites, sale and permissions, folder types, orphans, links,
+    /// the limits and `tid` retries, then a relog and a region restart (RemoteAdmin). Skipped
+    /// when the region gives no InventoryAPIv3.
+    Ais,
 }
 
 impl Scenario {
@@ -177,6 +183,7 @@ impl Scenario {
             "inventory" => vec![Scenario::Inventory],
             "social" => vec![Scenario::Social],
             "scripts" => vec![Scenario::Scripts],
+            "ais" => vec![Scenario::Ais],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
