@@ -17,6 +17,7 @@ pub mod events;
 #[cfg(feature = "faults")]
 pub mod faults;
 pub mod gesture;
+pub mod grid;
 mod group_api;
 mod inventory_api;
 pub use inventory_api::FolderNode;
@@ -44,6 +45,7 @@ pub mod wearable;
 mod xmlrpc;
 
 pub use events::{ChatMessage, Event, InstantMessage, ScriptDialog};
+pub use grid::GridKind;
 pub use login::{LoginError, LoginRequest, LoginResponse, StartLocation};
 pub use names::DisplayName;
 pub use network::{End, Network, Timeouts};
@@ -308,6 +310,26 @@ impl Shared {
         // no subscriber is not an error
         let _ = self.events.send(e);
     }
+
+    /// Adds what was learnt of the grid's kind: it only ever gets stricter. Says so in the log
+    /// when the guard comes on.
+    pub fn learn_grid(&self, learnt: GridKind, from: &str) {
+        let mut st = self.state_mut();
+        let was = st.grid;
+        st.grid = was.confirmed(learnt);
+        if st.grid != was {
+            log::warn!(
+                "Second Life guard: {from} says this is {}; what must not run there is off",
+                st.grid
+            );
+        }
+    }
+
+    /// Faults are put in only on a grid known to be OpenSim, never on Second Life.
+    #[cfg(feature = "faults")]
+    pub fn faults_on(&self) -> bool {
+        self.state().grid == GridKind::OpenSim
+    }
 }
 
 #[derive(Clone)]
@@ -344,6 +366,23 @@ impl Client {
     #[cfg(feature = "faults")]
     pub fn faults(&self) -> &faults::Faults {
         &self.shared.faults
+    }
+
+    /// What kind of grid the login address names (`GridKind::from_login_uri`): set before the
+    /// login, from the address the login goes to. It is never made less strict: a client told
+    /// Second Life stays guarded.
+    pub fn set_grid(&self, kind: GridKind) {
+        let mut st = self.shared.state_mut();
+        st.grid = if st.grid == GridKind::Unknown && st.logins == 0 {
+            kind
+        } else {
+            st.grid.confirmed(kind)
+        };
+    }
+
+    /// The grid's kind, as far as it is known (`GridKind::Unknown` until `set_grid`).
+    pub fn grid(&self) -> GridKind {
+        self.shared.state().grid
     }
 
     /// Everything the client reports from now on.
@@ -658,20 +697,49 @@ impl Client {
 
     /// Every parcel of the region, as LibreMetaverse's RequestAllSimParcels learns them: the
     /// parcel of a 4 m cell no parcel known covers yet, asked, then the cells its bitmap covers
-    /// marked, until the whole map is known. Kept in the state (`region_parcels`).
+    /// marked, until the whole map is known. Kept in the state (`region_parcels`). Bounded on
+    /// Second Life by the guard ([`parcels::ParcelSweep::for_grid`]).
     pub async fn region_parcels(&self) -> Result<parcels::RegionParcels, ClientError> {
+        self.region_parcels_within(parcels::ParcelSweep::UNBOUNDED)
+            .await
+    }
+
+    /// [`Client::region_parcels`] within a bound of the caller's; the guard's bound on this
+    /// grid still holds, whichever is stricter.
+    pub async fn region_parcels_within(
+        &self,
+        bound: parcels::ParcelSweep,
+    ) -> Result<parcels::RegionParcels, ClientError> {
+        let bound = bound.stricter(parcels::ParcelSweep::for_grid(self.grid()));
         let size = parcels::MAP_SIZE;
         let mut out = parcels::RegionParcels {
             parcels: Vec::new(),
             map: vec![0; size * size],
+            complete: false,
         };
         // a region that stops answering: what is known so far, not 4096 waits
         let mut silent = 0;
+        let mut sent = 0usize;
+        let mut last: Option<tokio::time::Instant> = None;
         'cells: for y in 0..size {
             for x in 0..size {
                 if out.map[y * size + x] != 0 {
                     continue;
                 }
+                if bound.max_requests.is_some_and(|max| sent >= max) {
+                    log::warn!(
+                        "parcels: Second Life guard: stopped after {sent} cell requests, {} of \
+                         {} cells known",
+                        out.map.iter().filter(|c| **c != 0).count(),
+                        size * size
+                    );
+                    break 'cells;
+                }
+                if let Some(t) = last {
+                    tokio::time::sleep_until(t + bound.spacing).await;
+                }
+                last = Some(tokio::time::Instant::now());
+                sent += 1;
                 let answer = self
                     .ask_within(Duration::from_secs(2), |reply| {
                         Request::Parcel(network::ParcelRequest::Cell { x, y, reply })
@@ -711,6 +779,7 @@ impl Client {
                 }
             }
         }
+        out.complete = out.map.iter().all(|c| *c != 0);
         self.shared.state_mut().region_parcels = Some(out.clone());
         Ok(out)
     }

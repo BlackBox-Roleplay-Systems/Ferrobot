@@ -8,6 +8,9 @@ ferro-probe: teleports and crossings against real regions, timed and judged
 
   ferro-probe --user \"First Last\" --password-file FILE [options]
 
+  OpenSim grids only: an address of Second Life (or one that may be) is refused before any
+  traffic, whatever the scenario. Nothing turns that off.
+
   --login-uri URI       the grid's login address (http://127.0.0.1:9000/)
   --user NAME           the test account: \"First Last\" or a username
   --password-file FILE  a file holding its password
@@ -322,6 +325,28 @@ impl Options {
 
 /// The region's own name in a `host:port:Region` address: what the region calls itself once the
 /// bot is there. `None` when the address has no gatekeeper or no name.
+impl Options {
+    /// The grid guard (ferro_client::grid): the probe runs only against OpenSim grids. Every
+    /// address it would reach (the login, RemoteAdmin, another grid's gatekeeper) is checked
+    /// before any traffic; an address that is, or may be, Second Life's refuses the run. No
+    /// option turns this off.
+    pub fn second_life_refusal(&self) -> Option<String> {
+        let gate = self.hg_region.as_deref().map(|a| {
+            let gate = a.trim().rsplit_once(':').map_or(a, |(g, _)| g);
+            if gate.contains("://") {
+                gate.to_owned()
+            } else {
+                format!("http://{gate}/")
+            }
+        });
+        ferro_client::grid::refusal(
+            std::iter::once(self.login_uri.as_str())
+                .chain(self.admin_uri.as_deref())
+                .chain(gate.as_deref()),
+        )
+    }
+}
+
 pub fn hg_region_name(address: &str) -> Option<&str> {
     let (gate, name) = address.trim().rsplit_once(':')?;
     (!gate.is_empty() && !name.trim().is_empty()).then(|| name.trim())
@@ -338,6 +363,42 @@ fn parse_land_at(v: &str) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Second Life, or what may be it, is refused before anything else, whatever the scenario.
+    #[test]
+    fn second_life_is_refused() {
+        let base = [
+            "--user",
+            "Test Bot",
+            "--password-file",
+            "/dev/null",
+            "--remote-admin-password-file",
+            "/dev/null",
+        ];
+        let with = |extra: &[&str]| {
+            let mut v = base.to_vec();
+            v.extend_from_slice(extra);
+            parse(&v).expect("options")
+        };
+        assert_eq!(with(&[]).second_life_refusal(), None);
+        for uri in [
+            "https://login.agni.lindenlab.com/cgi-bin/login.cgi",
+            "https://login.aditi.lindenlab.com/cgi-bin/login.cgi",
+            "https://secondlife.com.example/",
+        ] {
+            for scenarios in ["all", "kick", "restart", "groups"] {
+                let o = with(&["--login-uri", uri, "--scenarios", scenarios]);
+                let why = o.second_life_refusal().expect("refused");
+                assert!(why.starts_with("refused:"), "{why}");
+            }
+            let o = with(&["--remote-admin-uri", uri]);
+            assert!(o.second_life_refusal().is_some(), "{uri}");
+        }
+        let o = with(&["--hg-region", "sim.agni.secondlife.io:12035:Some Region"]);
+        assert!(o.second_life_refusal().is_some());
+        let o = with(&["--hg-region", "127.0.0.1:9400:Alder"]);
+        assert_eq!(o.second_life_refusal(), None);
+    }
 
     fn parse(args: &[&str]) -> Result<Options, String> {
         Options::parse(args.iter().map(|s| (*s).to_owned()))
