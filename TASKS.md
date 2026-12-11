@@ -631,6 +631,11 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   a notecard written there read back. Run on two Tranquillity Hypergrid standalones on one host on
   21 November 2026: both fail with `OutboundPermission` at Tranquillity's default (false; the items
   reach the home inventory, their assets stay on the other grid), both pass with it set to true
+- 🟡 `hg-social` (`--hg-region`, `--hg-partner`, `--hg-login-uri`): a Hypergrid visitor's chat, IMs
+  and friendship with a resident of the other grid, IMs between the grids once home, the friendship
+  in both grids' buddy lists and online status, its end. Run on two Tranquillity Hypergrid
+  standalones on PostgreSQL on 10 December 2026: all right but the end, which reaches only the
+  side that ended it (HGFriendsModule.Delete reads the friend's last name as its grid's address)
 - 🟡 `kick`: the region console's `kick user`, plain and with `--force`, through RemoteAdmin's
   `admin_console_command`; the agent must be in the home region and the neighbour first, then the
   bot must be told the operator's message, both regions must let the agent go

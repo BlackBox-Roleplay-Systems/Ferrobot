@@ -18,7 +18,7 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
                         hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
-                        social, scripts, ais, ais-hg (all)
+                        social, scripts, ais, ais-hg, hg-social (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
@@ -39,9 +39,13 @@ ferro-probe: teleports and crossings against real regions, timed and judged
   --login-wait SECS     abandoned-login: how long the region may keep a login whose viewer never
                         connects before the next login must work (150)
   --hg-region GATE:REGION
-                        hypergrid, hg-content: a region of another grid, by its gatekeeper and name
-                        (host:port:Region); the bot goes there and comes back home through it
+                        hypergrid, hg-content, ais-hg, hg-social: a region of another grid, by its
+                        gatekeeper and name (host:port:Region); the bot goes there and comes back
+                        home through it
   --hg-near REGION      hypergrid: that region's neighbour to the east, crossed into and back
+  --hg-partner NAME     hg-social: an account of the other grid (\"First Last\"), the same
+                        password as --user; it logs in to the --hg-region region
+  --hg-login-uri URI    hg-social: the other grid's login address
   --partner-home REGION group-admin: the region the second avatar logs in to (default --home);
                         another region server's, to see a change reach a region it was not made on
   --no-neighbours       keep no circuits to neighbour regions (a viewer keeps them)
@@ -72,6 +76,10 @@ pub struct Options {
     pub hg_region: Option<String>,
     /// Its neighbour to the east, on that grid.
     pub hg_near: Option<String>,
+    /// hg-social's partner: an account of the other grid, with the bot's password.
+    pub hg_partner: Option<String>,
+    /// The other grid's login address, for the partner.
+    pub hg_login_uri: Option<String>,
     /// The group-admin scenario's second avatar logs in here; `home` when unset.
     pub partner_home: Option<String>,
 }
@@ -151,6 +159,10 @@ pub enum Scenario {
     /// and a favorite, an item removed, folders deleted and purged through the other grid's
     /// region's AIS (`--hg-region`), and read back at home.
     AisHg,
+    /// IMs and a friendship across two grids: the bot visits the other grid's region, where a
+    /// local of that grid (`--hg-partner`) chats, IMs and befriends it; then IMs between the
+    /// grids once the bot is home, the friendship in both logins' buddy lists, and its end.
+    HgSocial,
 }
 
 impl Scenario {
@@ -189,6 +201,7 @@ impl Scenario {
             "scripts" => vec![Scenario::Scripts],
             "ais" => vec![Scenario::Ais],
             "ais-hg" => vec![Scenario::AisHg],
+            "hg-social" => vec![Scenario::HgSocial],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
@@ -216,6 +229,8 @@ impl Options {
             login_wait: 150,
             hg_region: None,
             hg_near: None,
+            hg_partner: None,
+            hg_login_uri: None,
             partner_home: None,
         };
         let mut args = args.into_iter();
@@ -281,6 +296,14 @@ impl Options {
                     o.hg_region = Some(v);
                 }
                 "--hg-near" => o.hg_near = Some(value()?),
+                "--hg-partner" => {
+                    let v = value()?;
+                    if v.split_whitespace().count() != 2 {
+                        return Err("--hg-partner: an account as \"First Last\"".into());
+                    }
+                    o.hg_partner = Some(v.trim().to_owned());
+                }
+                "--hg-login-uri" => o.hg_login_uri = Some(value()?),
                 "--partner-home" => o.partner_home = Some(value()?),
                 "--no-neighbours" => o.neighbours = false,
                 "--json" => o.json = Some(value()?.into()),
@@ -324,6 +347,18 @@ impl Options {
         {
             return Err("--scenarios hypergrid, hg-content and ais-hg need --hg-region".into());
         }
+        if o.scenarios.contains(&Scenario::HgSocial) {
+            if o.hg_region.is_none() || o.hg_partner.is_none() || o.hg_login_uri.is_none() {
+                return Err(
+                    "--scenarios hg-social needs --hg-region, --hg-partner and --hg-login-uri"
+                        .into(),
+                );
+            }
+            // one partner account: several bots would befriend and unfriend it at once
+            if o.bots > 1 {
+                return Err("--scenarios hg-social runs with one bot".into());
+            }
+        }
         Ok(o)
     }
 
@@ -355,7 +390,8 @@ impl Options {
         ferro_client::grid::refusal(
             std::iter::once(self.login_uri.as_str())
                 .chain(self.admin_uri.as_deref())
-                .chain(gate.as_deref()),
+                .chain(gate.as_deref())
+                .chain(self.hg_login_uri.as_deref()),
         )
     }
 }
@@ -411,6 +447,64 @@ mod tests {
         assert!(o.second_life_refusal().is_some());
         let o = with(&["--hg-region", "127.0.0.1:9400:Alder"]);
         assert_eq!(o.second_life_refusal(), None);
+        let o = with(&[
+            "--hg-login-uri",
+            "https://login.agni.lindenlab.com/cgi-bin/login.cgi",
+        ]);
+        assert!(o.second_life_refusal().is_some(), "the other grid's login");
+        let o = with(&["--hg-login-uri", "http://172.17.0.1:9700/"]);
+        assert_eq!(o.second_life_refusal(), None);
+    }
+
+    #[test]
+    fn hg_social_needs_the_other_grid_and_its_partner() {
+        let base = [
+            "--user",
+            "u",
+            "--password-file",
+            "pw",
+            "--scenarios",
+            "hg-social",
+        ];
+        let region = ["--hg-region", "172.17.0.1:9700:Cedar"];
+        let partner = ["--hg-partner", "Bravo Friend"];
+        let login = ["--hg-login-uri", "http://172.17.0.1:9700/"];
+        let with = |more: &[&[&str]]| parse(&[&base[..], &more.concat()].concat());
+        assert!(with(&[]).is_err(), "nothing of the other grid");
+        assert!(with(&[&partner, &login]).is_err(), "no --hg-region");
+        assert!(with(&[&region, &login]).is_err(), "no --hg-partner");
+        assert!(with(&[&region, &partner]).is_err(), "no --hg-login-uri");
+        let o = with(&[&region, &partner, &login]).expect("options");
+        assert_eq!(o.scenarios, vec![Scenario::HgSocial]);
+        assert_eq!(o.hg_partner.as_deref(), Some("Bravo Friend"));
+        assert_eq!(o.hg_login_uri.as_deref(), Some("http://172.17.0.1:9700/"));
+        assert_eq!(
+            hg_region_name(o.hg_region.as_deref().unwrap()),
+            Some("Cedar")
+        );
+        // no RemoteAdmin needed: the partner's account is the other grid's own
+        assert_eq!(o.admin_password_file, None);
+        assert!(
+            with(&[&region, &["--hg-partner", "Bravo"], &login]).is_err(),
+            "the partner as First Last"
+        );
+        assert!(
+            with(&[&region, &partner, &login, &["--bots", "2"]]).is_err(),
+            "one partner, one bot"
+        );
+        // the options alone do no harm to the other scenarios
+        let o = parse(&[
+            "--user",
+            "u",
+            "--password-file",
+            "pw",
+            "--scenarios",
+            "local",
+            "--hg-partner",
+            "Bravo Friend",
+        ])
+        .expect("options");
+        assert_eq!(o.hg_login_uri, None);
     }
 
     fn parse(args: &[&str]) -> Result<Options, String> {

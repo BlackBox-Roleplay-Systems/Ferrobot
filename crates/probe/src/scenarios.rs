@@ -22,6 +22,7 @@ mod bom;
 mod group_admin;
 mod groups;
 mod hg_content;
+mod hg_social;
 mod hypergrid;
 mod inventory;
 mod land;
@@ -128,6 +129,7 @@ impl Probe {
                 Scenario::Inventory => self.inventory(on).await,
                 Scenario::Ais => self.ais(on).await,
                 Scenario::AisHg => self.ais_hg(on).await,
+                Scenario::HgSocial => self.hg_social(on).await,
                 _ => {
                     self.scenario(&on.client, scenario).await;
                     continue;
@@ -150,12 +152,25 @@ impl Probe {
     /// As [`Probe::login`], for another account with the bot's password (a scenario's second
     /// avatar), at the middle of `region`.
     async fn login_as(&mut self, what: &str, user: &str, region: &str) -> Option<Online> {
+        let uri = self.opts.login_uri.clone();
+        self.login_at(what, &uri, user, region).await
+    }
+
+    /// As [`Probe::login_as`], through another grid's login address (hg-social's partner).
+    async fn login_at(
+        &mut self,
+        what: &str,
+        login_uri: &str,
+        user: &str,
+        region: &str,
+    ) -> Option<Online> {
         let (client, mut network) = Client::new(self.http.clone());
         // main refused Second Life already; the client's guard keeps its faults off there too
-        client.set_grid(ferro_client::GridKind::from_login_uri(&self.opts.login_uri));
+        client.set_grid(ferro_client::GridKind::from_login_uri(login_uri));
         network.set_neighbours(self.opts.neighbours);
         let mut events = client.subscribe();
-        let req = self.login_request_for(user, region);
+        let mut req = self.login_request_for(user, region);
+        req.login_uri = login_uri.to_owned();
         let t = Instant::now();
         let resp = match login::login(&self.http, &req).await {
             Ok(resp) => resp,
@@ -499,7 +514,8 @@ impl Probe {
             | Scenario::Objects
             | Scenario::Inventory
             | Scenario::Ais
-            | Scenario::AisHg => {}
+            | Scenario::AisHg
+            | Scenario::HgSocial => {}
             Scenario::Unreachable => {
                 let unreachable = o.unreachable.clone();
                 self.refused(
