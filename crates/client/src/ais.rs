@@ -52,6 +52,8 @@ pub mod folder {
     pub const CURRENT_OUTFIT: i32 = 46;
     pub const OUTFIT: i32 = 47;
     pub const MY_OUTFITS: i32 = 48;
+    /// OpenSim's Hypergrid suitcase ("My Suitcase"), not a viewer type.
+    pub const SUITCASE: i32 = 100;
 }
 
 /// LLInventoryType values.

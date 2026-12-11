@@ -18,7 +18,7 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
                         hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
-                        social, scripts (all)
+                        social, scripts, ais, ais-hg (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
@@ -147,6 +147,10 @@ pub enum Scenario {
     /// the limits and `tid` retries, then a relog and a region restart (RemoteAdmin). Skipped
     /// when the region gives no InventoryAPIv3.
     Ais,
+    /// AIS for a Hypergrid visitor: a tree made at home, then fetched, renamed, given a thumbnail
+    /// and a favorite, an item removed, folders deleted and purged through the other grid's
+    /// region's AIS (`--hg-region`), and read back at home.
+    AisHg,
 }
 
 impl Scenario {
@@ -184,6 +188,7 @@ impl Scenario {
             "social" => vec![Scenario::Social],
             "scripts" => vec![Scenario::Scripts],
             "ais" => vec![Scenario::Ais],
+            "ais-hg" => vec![Scenario::AisHg],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
@@ -313,10 +318,11 @@ impl Options {
             return Err("--scenarios objects runs with one bot".into());
         }
         if (o.scenarios.contains(&Scenario::Hypergrid)
-            || o.scenarios.contains(&Scenario::HgContent))
+            || o.scenarios.contains(&Scenario::HgContent)
+            || o.scenarios.contains(&Scenario::AisHg))
             && o.hg_region.is_none()
         {
-            return Err("--scenarios hypergrid and hg-content need --hg-region".into());
+            return Err("--scenarios hypergrid, hg-content and ais-hg need --hg-region".into());
         }
         Ok(o)
     }
@@ -425,6 +431,22 @@ mod tests {
         assert!(with(&[]).is_err(), "no --hg-region");
         let o = with(&["--hg-region", "172.17.0.1:9400:Cedar"]).expect("options");
         assert_eq!(o.scenarios, vec![Scenario::HgContent]);
+    }
+
+    #[test]
+    fn ais_hg_needs_a_region_of_another_grid() {
+        let base = [
+            "--user",
+            "u",
+            "--password-file",
+            "pw",
+            "--scenarios",
+            "ais-hg",
+        ];
+        let with = |more: &[&str]| parse(&[&base[..], more].concat());
+        assert!(with(&[]).is_err(), "no --hg-region");
+        let o = with(&["--hg-region", "172.17.0.1:9400:Cedar"]).expect("options");
+        assert_eq!(o.scenarios, vec![Scenario::AisHg]);
     }
 
     #[test]
