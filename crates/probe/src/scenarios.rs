@@ -46,6 +46,10 @@ const RESTART_DOWN_WAIT: Duration = Duration::from_secs(60);
 const RESTART_BACK_WAIT: Duration = Duration::from_secs(180);
 /// A logout this long had no LogoutReply: ferro-client waits 10 s for it, then ends the session.
 const NO_LOGOUT_REPLY: Duration = Duration::from_millis(9500);
+/// After a logout, before anything else: a person's relog takes seconds. On a grid the region
+/// tells Robust's presence service of the logout only after its LogoutReply, so a login a few
+/// milliseconds later is refused as "already logged in" (seen 3 ms after the reply).
+const RELOG_PAUSE: Duration = Duration::from_secs(3);
 
 /// One bot's probe.
 pub struct Probe {
@@ -123,6 +127,7 @@ impl Probe {
                 Scenario::Objects => self.objects(on).await,
                 Scenario::Inventory => self.inventory(on).await,
                 Scenario::Ais => self.ais(on).await,
+                Scenario::AisHg => self.ais_hg(on).await,
                 _ => {
                     self.scenario(&on.client, scenario).await;
                     continue;
@@ -234,6 +239,10 @@ impl Probe {
             Err(_) => (false, "the session did not end".into()),
         };
         self.emit(&client, "logout", ok, t, note);
+        // as a person's relog, not a login milliseconds after the LogoutReply: a grid's region tells
+        // Robust's presence service of the logout after it has answered, and the login service
+        // refuses a login it still sees online ("already logged in")
+        tokio::time::sleep(RELOG_PAUSE).await;
     }
 
     /// The neighbour region restarts: its circuit closes, and opens again once it is back. Then
@@ -489,7 +498,8 @@ impl Probe {
             | Scenario::Bake
             | Scenario::Objects
             | Scenario::Inventory
-            | Scenario::Ais => {}
+            | Scenario::Ais
+            | Scenario::AisHg => {}
             Scenario::Unreachable => {
                 let unreachable = o.unreachable.clone();
                 self.refused(
@@ -1012,5 +1022,18 @@ fn sample(client: &Client, since: Instant) -> Sample {
         region: region_name(&st),
         at: st.position,
         ms: since.elapsed().as_millis() as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relog_waits_as_a_person_would() {
+        // long enough for a grid region's presence logout to reach Robust after the LogoutReply,
+        // short against the login wait
+        assert!(RELOG_PAUSE >= Duration::from_secs(2));
+        assert!(RELOG_PAUSE < LOGIN_WAIT / 10);
     }
 }
