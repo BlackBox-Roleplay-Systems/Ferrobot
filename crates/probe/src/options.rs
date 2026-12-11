@@ -144,8 +144,8 @@ pub enum Scenario {
     /// AIS v3 as the viewer drives it, through Tranquillity's operator checklist (checks 1 to
     /// 20): an empty-cache fetch, renames, deletes, Empty Trash, a library copy, an outfit, a
     /// wearable saved, thumbnails, favorites, sale and permissions, folder types, orphans, links,
-    /// the limits and `tid` retries, then a relog and a region restart (RemoteAdmin). Skipped
-    /// when the region gives no InventoryAPIv3.
+    /// the limits and `tid` retries, then a relog and a region restart (RemoteAdmin, one bot; with
+    /// several bots a second relog). Skipped when the region gives no InventoryAPIv3.
     Ais,
     /// AIS for a Hypergrid visitor: a tree made at home, then fetched, renamed, given a thumbnail
     /// and a favorite, an item removed, folders deleted and purged through the other grid's

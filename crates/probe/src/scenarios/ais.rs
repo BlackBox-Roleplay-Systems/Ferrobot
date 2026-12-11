@@ -542,7 +542,7 @@ impl Probe {
         drop(run);
 
         // a region restart (RemoteAdmin), else another login
-        let again = if self.admin.is_some() {
+        let again = if restarts_after_ais(self.admin.is_some(), self.opts.bots) {
             self.restart_home(again, "ais-restart").await?
         } else {
             self.logout(again).await;
@@ -3763,9 +3763,22 @@ impl Probe {
     }
 }
 
+/// Whether the ais scenario ends with a region restart: only with RemoteAdmin, and only for a
+/// single bot. With several bots each one would restart the region the others are working in.
+fn restarts_after_ais(admin: bool, bots: u32) -> bool {
+    admin && bots == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_bots_relog_instead_of_restarting_the_region() {
+        assert!(restarts_after_ais(true, 1));
+        assert!(!restarts_after_ais(true, 16));
+        assert!(!restarts_after_ais(false, 1));
+    }
 
     #[test]
     fn the_small_thumbnail_says_32_px() {
