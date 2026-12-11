@@ -13,6 +13,7 @@
 
 use super::objects::new_box;
 use super::{Online, Probe, poll};
+use crate::options::hg_region_name;
 use ferro_client::ais::{self, Api, Category, Item, Model, asset, folder, perm};
 use ferro_client::{AisReply, Client, ThumbnailTarget, wearable};
 use ferro_llsd::{Llsd, llsd_map};
@@ -504,6 +505,7 @@ impl Probe {
         self.ais_11_take_off(&mut run).await;
         self.ais_12_wearable_edit(&mut run).await;
         self.ais_13_thumbnails(&mut run).await;
+        self.ais_21_existing(&mut run).await;
         self.ais_14_task_thumbnail(&mut run).await;
         self.ais_15_favorites(&mut run).await;
         self.ais_16_sale(&mut run).await;
@@ -1752,6 +1754,131 @@ impl Probe {
         self.emit(&client, "ais-13-thumbnail-too-small-refused", ok, t, note);
     }
 
+    /// Beyond the checklist: an item and a folder the inventory held before the run (a database
+    /// upgraded from a release without the metadata columns keeps its rows): a thumbnail set on
+    /// the item and a favorite on the folder, read back, then both put back as they were.
+    async fn ais_21_existing(&mut self, run: &mut Run) {
+        let client = run.client.clone();
+        let (test_folders, _) = subtree(&run.model, run.test);
+        let (trash_folders, _) = subtree(&run.model, run.trash);
+        let skip: HashSet<Uuid> = test_folders
+            .into_iter()
+            .chain(trash_folders)
+            .chain([run.test, run.trash, run.cof, run.lost])
+            .collect();
+        let (_, own_items) = subtree(&run.model, run.root);
+        let item = own_items
+            .iter()
+            .filter_map(|i| run.model.items.get(i))
+            .filter(|i| !skip.contains(&i.parent) && !i.is_link() && i.name != ORPHAN_FIXTURE)
+            .min_by_key(|i| (i.created_at, i.id))
+            .map(|i| i.id);
+        let folder = run
+            .model
+            .categories
+            .values()
+            .filter(|c| {
+                c.kind == folder::NONE
+                    && !skip.contains(&c.id)
+                    && c.id != run.root
+                    && top_of(&run.model, c.id) == run.root
+            })
+            .min_by_key(|c| (c.name.clone(), c.id))
+            .map(|c| c.id);
+        let t = Instant::now();
+        match (item, run.made.texture) {
+            (Some(id), Some(tex)) => {
+                let before = run.read_metadata(id, false).await;
+                let body = llsd_map! { "thumbnail" => llsd_map! { "asset_id" => tex.to_string() } };
+                let (mut ok, mut note) = run.metadata_patch(id, false, body, Some(tex), None).await;
+                // put back what it had
+                let (was, back) = match before {
+                    Ok((th, _)) if th.is_nil() => (th, llsd_map! { "thumbnail" => Llsd::Undef }),
+                    Ok((th, _)) => (
+                        th,
+                        llsd_map! { "thumbnail" => llsd_map! { "asset_id" => th.to_string() } },
+                    ),
+                    Err(e) => {
+                        ok = false;
+                        note.push_str(&format!("; before: {e}"));
+                        (Uuid::nil(), llsd_map! { "thumbnail" => Llsd::Undef })
+                    }
+                };
+                let (restored, rnote) = run.metadata_patch(id, false, back, Some(was), None).await;
+                if !restored {
+                    ok = false;
+                    note.push_str(&format!("; putting it back: {rnote}"));
+                }
+                let name = run
+                    .model
+                    .items
+                    .get(&id)
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default();
+                self.emit(
+                    &client,
+                    "ais-21-existing-item-thumbnail",
+                    ok,
+                    t,
+                    format!("'{name}': {note}"),
+                );
+            }
+            (None, _) => self.emit(
+                &client,
+                "ais-21-existing-item-thumbnail",
+                true,
+                t,
+                "skipped: no item older than the run".into(),
+            ),
+            (_, None) => self.emit(
+                &client,
+                "ais-21-existing-item-thumbnail",
+                false,
+                t,
+                "no texture from check 13".into(),
+            ),
+        }
+        let t = Instant::now();
+        match folder {
+            Some(id) => {
+                let before = run.read_metadata(id, true).await.map(|m| m.1);
+                let body = llsd_map! { "favorite" => llsd_map! { "toggled" => true } };
+                let (mut ok, mut note) = run.metadata_patch(id, true, body, None, Some(true)).await;
+                let was = matches!(before, Ok(true));
+                let back = if was {
+                    llsd_map! { "favorite" => llsd_map! { "toggled" => true } }
+                } else {
+                    llsd_map! { "favorite" => Llsd::Undef }
+                };
+                let (restored, rnote) = run.metadata_patch(id, true, back, None, Some(was)).await;
+                if !restored {
+                    ok = false;
+                    note.push_str(&format!("; putting it back: {rnote}"));
+                }
+                let name = run
+                    .model
+                    .categories
+                    .get(&id)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                self.emit(
+                    &client,
+                    "ais-21-existing-folder-favorite",
+                    ok,
+                    t,
+                    format!("'{name}': {note}"),
+                );
+            }
+            None => self.emit(
+                &client,
+                "ais-21-existing-folder-favorite",
+                true,
+                t,
+                "skipped: no plain folder older than the run".into(),
+            ),
+        }
+    }
+
     /// Check 14: a thumbnail uploaded for an item in an object the bot owns; the object's
     /// inventory shows it when read again (and after the restart).
     async fn ais_14_task_thumbnail(&mut self, run: &mut Run) {
@@ -2831,17 +2958,23 @@ impl Probe {
     async fn ais_cleanup(&mut self, run: &mut Run) {
         let client = run.client.clone();
         let t = Instant::now();
-        let (test, root) = (run.test, run.root);
+        let test = run.test;
+        // the tree's parent: the root, or My Suitcase for ais-hg
+        let parent = run
+            .model
+            .categories
+            .get(&test)
+            .map_or(run.root, |c| c.parent);
         let (ok, note) = match run.send(&ais::remove_category(test)).await {
             Ok((reply, applied)) if reply.ok() => {
                 let mut problems = Vec::new();
                 if !applied.deleted.contains(&test) {
                     problems.push("not in _categories_removed".to_owned());
                 }
-                if !applied.versions.contains_key(&root) {
-                    problems.push("the root not in _updated_category_versions".into());
+                if !applied.versions.contains_key(&parent) {
+                    problems.push("the parent not in _updated_category_versions".into());
                 }
-                problems.extend(run.verify(&[root]).await);
+                problems.extend(run.verify(&[parent]).await);
                 (problems.is_empty(), problems.join("; "))
             }
             Ok((reply, _)) => (false, reply_note(&reply)),
@@ -3076,6 +3209,557 @@ impl Run {
             other => problems.push(format!("FetchInventory2: {other:?}")),
         }
         problems
+    }
+}
+
+/// What a Hypergrid visitor did abroad through the other grid's AIS, to read back at home.
+#[derive(Default)]
+struct HgDone {
+    renamed_item: Option<(Uuid, String)>,
+    renamed_folder: Option<(Uuid, String)>,
+    made_folder: Option<Uuid>,
+    thumbnail: Option<(Uuid, Uuid)>,
+    favorite: Option<Uuid>,
+    removed_item: Option<Uuid>,
+    /// The folder a delete was asked for, and whether the region said it was done.
+    removed_folder: Option<(Uuid, bool)>,
+    /// The folder an Empty-Trash style purge was asked for, its subfolder, and whether it was done.
+    purged: Option<(Uuid, Uuid, bool)>,
+}
+
+impl Probe {
+    /// AIS for a Hypergrid visitor (`ais-hg`): a disposable tree made at home through AIS, then,
+    /// on the other grid's region (`--hg-region`), the visitor fetches, renames, makes a folder,
+    /// sets a thumbnail and a favorite, removes an item, deletes and purges folders through that
+    /// region's AIS; home again, what the region said was done is read back from the home grid.
+    /// It measures: a refusal the docs expect (Hypergrid inventory refuses folder deletion) is
+    /// told in the note and passes when it is a clean 4xx that leaves the folder in place.
+    pub(super) async fn ais_hg(&mut self, on: Online) -> Option<Online> {
+        let client = on.client.clone();
+        let o = self.opts.clone();
+        let Some(address) = o.hg_region.clone() else {
+            return Some(on);
+        };
+        let Some(there) = hg_region_name(&address).map(str::to_owned) else {
+            return Some(on);
+        };
+        let t = Instant::now();
+        if !client.ais_available().await.unwrap_or(false) {
+            self.emit(
+                &client,
+                "ais-hg",
+                true,
+                t,
+                "skipped: no InventoryAPIv3 at home (AIS off)".into(),
+            );
+            return Some(on);
+        }
+        let Some(mut home) = self.ais_fetch_all(&client, "ais-hg-home-fetch").await else {
+            return Some(on);
+        };
+        home.tag = format!("{:04x}", (Uuid::new_v4().as_u128() & 0xffff) as u16);
+        let tag = home.tag.clone();
+        let t = Instant::now();
+        // a Hypergrid traveller's things go in My Suitcase: the only folder the other grid sees
+        // when the home grid runs HGSuitcaseInventoryService (the default)
+        let suitcase = home
+            .model
+            .subfolders(home.root)
+            .iter()
+            .find(|c| c.kind == folder::SUITCASE)
+            .map(|c| c.id);
+        let made = async {
+            let top = suitcase.unwrap_or(home.root);
+            let (test, _, _) = home
+                .create_folder(top, &format!("Probe AIS HG {tag}"), folder::NONE)
+                .await?;
+            let (sub, _, _) = home
+                .create_folder(test, "Probe AIS HG rename me", folder::NONE)
+                .await?;
+            let (gone, _, _) = home
+                .create_folder(test, "Probe AIS HG delete me", folder::NONE)
+                .await?;
+            let (purge, _, _) = home
+                .create_folder(test, "Probe AIS HG purge me", folder::NONE)
+                .await?;
+            let (inner, _, _) = home
+                .create_folder(purge, "Probe AIS HG purged", folder::NONE)
+                .await?;
+            let note_r = home.notecard(test, "Probe AIS HG note R").await?;
+            let note_d = home.notecard(test, "Probe AIS HG note D").await?;
+            let tex = [home.root, home.library].into_iter().find_map(|top| {
+                let (_, items) = subtree(&home.model, top);
+                items
+                    .iter()
+                    .filter_map(|i| home.model.items.get(i))
+                    .filter(|i| i.asset_type == asset::TEXTURE && !i.asset_id.is_nil())
+                    .min_by_key(|i| i.name.clone())
+                    .map(|i| i.asset_id)
+            });
+            Ok::<_, String>((test, sub, gone, purge, inner, note_r, note_d, tex))
+        }
+        .await;
+        let (test, sub, gone, purge, inner, note_r, note_d, tex) = match made {
+            Ok(v) => v,
+            Err(e) => {
+                self.emit(&client, "ais-hg-home-tree", false, t, e);
+                return Some(on);
+            }
+        };
+        self.emit(
+            &client,
+            "ais-hg-home-tree",
+            true,
+            t,
+            format!(
+                "{} in {}",
+                short(test),
+                if suitcase.is_some() {
+                    "My Suitcase"
+                } else {
+                    "the root (no suitcase yet)"
+                }
+            ),
+        );
+        let (root, library) = (home.root, home.library);
+        drop(home);
+
+        let middle = glam::Vec3::new(128.0, 128.0, 30.0);
+        let mut done = HgDone::default();
+        if self
+            .teleport_via(
+                &client,
+                &format!("ais-hg-tp-to-{there}"),
+                &address,
+                &there,
+                middle,
+            )
+            .await
+        {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            self.ais_hg_abroad(
+                &client,
+                (root, suitcase, library, test),
+                (sub, gone, purge, inner, note_r, note_d),
+                tex,
+                &tag,
+                &mut done,
+            )
+            .await;
+            let back = format!("{}:{}", o.home_gate(), o.home);
+            if !self
+                .teleport_via(
+                    &client,
+                    &format!("ais-hg-tp-home-to-{}", o.home),
+                    &back,
+                    &o.home,
+                    middle,
+                )
+                .await
+            {
+                return Some(on);
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        let Some(mut run) = self.ais_fetch_all(&client, "ais-hg-home-fetch-after").await else {
+            return Some(on);
+        };
+        run.test = test;
+        self.ais_hg_home_after(&mut run, &done).await;
+        self.ais_cleanup(&mut run).await;
+        Some(on)
+    }
+
+    /// The other grid's region, as the visitor: each AIS request told with its status.
+    #[allow(clippy::too_many_arguments)]
+    async fn ais_hg_abroad(
+        &mut self,
+        client: &Client,
+        (root, suitcase, library, test): (Uuid, Option<Uuid>, Uuid, Uuid),
+        (sub, gone, purge, inner, note_r, note_d): (Uuid, Uuid, Uuid, Uuid, Uuid, Uuid),
+        tex: Option<Uuid>,
+        tag: &str,
+        done: &mut HgDone,
+    ) {
+        let t = Instant::now();
+        let ais_there = client.ais_available().await.unwrap_or(false);
+        let lib = client
+            .has_capability(ais::CAP_LIBRARY)
+            .await
+            .unwrap_or(false);
+        let thumb = client
+            .has_capability(ais::CAP_THUMBNAIL)
+            .await
+            .unwrap_or(false);
+        self.emit(
+            client,
+            "ais-hg-caps",
+            ais_there,
+            t,
+            format!(
+                "InventoryAPIv3 {ais_there}, LibraryAPIv3 {lib}, InventoryThumbnailUpload {thumb}"
+            ),
+        );
+        if !ais_there {
+            return;
+        }
+        // the login's root, as the viewer asks for it: AIS and the legacy fetch should agree
+        let t = Instant::now();
+        let ais_root = client
+            .ais_send(&ais::fetch_children(
+                &root.to_string(),
+                Api::Inventory,
+                false,
+                0,
+            ))
+            .await
+            .map(|r| r.status);
+        let legacy_root = client.fetch_folders(&[root]).await.map(|f| {
+            f.iter()
+                .find(|c| c.folder_id == root)
+                .map(|c| c.folders.len() + c.items.len())
+        });
+        let ais_ok = matches!(ais_root, Ok(200));
+        let legacy_ok = matches!(legacy_root, Ok(Some(_)));
+        self.emit(
+            client,
+            "ais-hg-root-fetch",
+            ais_ok == legacy_ok,
+            t,
+            format!("AIS {ais_root:?}; FetchInventoryDescendents2 entries {legacy_root:?}"),
+        );
+
+        // the tree the other grid serves, fetched as the viewer's background fetch would
+        let t = Instant::now();
+        let top = suitcase.unwrap_or(root);
+        let mut model = Model::new();
+        let report = client
+            .ais_background_fetch(&mut model, top, Some(library))
+            .await;
+        let (f, i) = subtree(&model, top);
+        self.emit(
+            client,
+            "ais-hg-fetch",
+            report.failures.is_empty() && report.repeated.is_empty() && !f.is_empty(),
+            t,
+            format!(
+                "{} from {}: {} requests, {} folders, {} items; failures {:?}; repeated {}; unversioned {}",
+                if suitcase.is_some() { "My Suitcase" } else { "the root" },
+                short(top),
+                report.requests,
+                f.len(),
+                i.len(),
+                &report.failures[..report.failures.len().min(3)],
+                report.repeated.len(),
+                report.unversioned.len()
+            ),
+        );
+        let mut run = Run {
+            client: client.clone(),
+            model,
+            root,
+            library,
+            cof: Uuid::nil(),
+            trash: Uuid::nil(),
+            lost: Uuid::nil(),
+            notecards: Uuid::nil(),
+            test,
+            tag: tag.to_owned(),
+            made: Made::default(),
+        };
+        let t = Instant::now();
+        let seen: Vec<&str> = [
+            (test, "the test folder"),
+            (sub, "rename me"),
+            (gone, "delete me"),
+            (purge, "purge me"),
+        ]
+        .iter()
+        .filter(|(id, _)| !run.model.categories.contains_key(id))
+        .map(|(_, n)| *n)
+        .collect();
+        let items_missing = [note_r, note_d]
+            .iter()
+            .filter(|i| !run.model.items.contains_key(i))
+            .count();
+        self.emit(
+            client,
+            "ais-hg-tree-visible",
+            seen.is_empty() && items_missing == 0,
+            t,
+            format!("folders not seen: {seen:?}; items not seen: {items_missing}"),
+        );
+
+        // an item renamed
+        let t = Instant::now();
+        let new = format!("Probe AIS HG renamed {tag}");
+        let (ok, note) = match run
+            .patch(note_r, false, llsd_map! { "name" => new.clone() })
+            .await
+        {
+            Err(e) => (false, e),
+            Ok(reply) => match run.server_item(note_r, Api::Inventory).await {
+                Ok(Some(i)) if i.name == new => (true, format!("{}", reply.status)),
+                other => (false, format!("{} then FetchItem {other:?}", reply.status)),
+            },
+        };
+        if ok {
+            done.renamed_item = Some((note_r, new));
+        }
+        self.emit(client, "ais-hg-rename-item", ok, t, note);
+
+        // a folder renamed
+        let t = Instant::now();
+        let new = format!("Probe AIS HG folder renamed {tag}");
+        let (ok, note) = run.rename_folder(sub, &new).await;
+        if ok {
+            done.renamed_folder = Some((sub, new));
+        }
+        self.emit(client, "ais-hg-rename-folder", ok, t, note);
+
+        // a folder made
+        let t = Instant::now();
+        match run
+            .create_folder(test, "Probe AIS HG made abroad", folder::NONE)
+            .await
+        {
+            Ok((id, reply, _)) => {
+                let problems = run.verify(&[test]).await;
+                if problems.is_empty() {
+                    done.made_folder = Some(id);
+                }
+                self.emit(
+                    client,
+                    "ais-hg-create-folder",
+                    problems.is_empty(),
+                    t,
+                    format!("{} {}", reply.status, problems.join("; ")),
+                );
+                // the folder just made, renamed straight away (a viewer's "New Folder", then a name)
+                let t = Instant::now();
+                let (ok, note) = run
+                    .rename_folder(id, &format!("Probe AIS HG made abroad {tag}"))
+                    .await;
+                self.emit(client, "ais-hg-rename-made-abroad", ok, t, note);
+            }
+            Err(e) => self.emit(client, "ais-hg-create-folder", false, t, e),
+        }
+
+        // a thumbnail and a favorite
+        let t = Instant::now();
+        match tex {
+            Some(tex) => {
+                let body = llsd_map! { "thumbnail" => llsd_map! { "asset_id" => tex.to_string() } };
+                let (ok, note) = run
+                    .metadata_patch(note_r, false, body, Some(tex), None)
+                    .await;
+                if ok {
+                    done.thumbnail = Some((note_r, tex));
+                }
+                self.emit(client, "ais-hg-thumbnail-item", ok, t, note);
+            }
+            None => self.emit(
+                client,
+                "ais-hg-thumbnail-item",
+                true,
+                t,
+                "skipped: no texture in the inventory or the library".into(),
+            ),
+        }
+        let t = Instant::now();
+        let body = llsd_map! { "favorite" => llsd_map! { "toggled" => true } };
+        let (ok, note) = run.metadata_patch(sub, true, body, None, Some(true)).await;
+        if ok {
+            done.favorite = Some(sub);
+        }
+        self.emit(client, "ais-hg-favorite-folder", ok, t, note);
+
+        // an item removed for good
+        let t = Instant::now();
+        let (ok, note) = match run.send(&ais::remove_item(note_d)).await {
+            Err(e) => (false, e),
+            Ok((reply, _)) if reply.ok() => match run.server_item(note_d, Api::Inventory).await {
+                Ok(None) => (true, format!("{}", reply.status)),
+                other => (
+                    false,
+                    format!("{} but FetchItem afterwards: {other:?}", reply.status),
+                ),
+            },
+            Ok((reply, _)) => (false, reply_note(&reply)),
+        };
+        if ok {
+            done.removed_item = Some(note_d);
+        }
+        self.emit(client, "ais-hg-remove-item", ok, t, note);
+
+        // a folder deleted, and a folder's contents purged: the Hypergrid inventory services
+        // refuse folder deletion, so a clean refusal that leaves the folder is what the docs say
+        for (what, req, folder_id, kept) in [
+            (
+                "ais-hg-remove-folder",
+                ais::remove_category(gone),
+                gone,
+                gone,
+            ),
+            (
+                "ais-hg-purge-folder",
+                ais::purge_descendents(purge),
+                purge,
+                inner,
+            ),
+        ] {
+            let t = Instant::now();
+            let (ok, note, did) = match run.send(&req).await {
+                Err(e) => (false, e, false),
+                Ok((reply, _)) => {
+                    let still = run
+                        .server_folder(kept, Api::Inventory)
+                        .await
+                        .map(|f| f.is_some());
+                    match (reply.ok(), still) {
+                        (true, Ok(false)) => (true, format!("{} done", reply.status), true),
+                        (true, Ok(true)) => (
+                            false,
+                            format!(
+                                "{} said done, but {} is still there",
+                                reply.status,
+                                short(kept)
+                            ),
+                            false,
+                        ),
+                        (false, Ok(true)) if (400..500).contains(&reply.status) => (
+                            true,
+                            format!("refused as documented: {}", reply_note(&reply)),
+                            false,
+                        ),
+                        (_, still) => (
+                            false,
+                            format!("{}; still there: {still:?}", reply_note(&reply)),
+                            false,
+                        ),
+                    }
+                }
+            };
+            if what == "ais-hg-remove-folder" {
+                done.removed_folder = Some((folder_id, did));
+            } else {
+                done.purged = Some((folder_id, inner, did));
+            }
+            self.emit(client, what, ok, t, note);
+        }
+
+        // the outfit and the library, read
+        let t = Instant::now();
+        let mut m = Model::new();
+        match client.ais_apply(&mut m, &ais::fetch_cof()).await {
+            Ok((reply, _)) => {
+                let links = m.items.values().filter(|i| i.is_link()).count();
+                self.emit(
+                    client,
+                    "ais-hg-fetch-cof",
+                    reply.ok() && links > 0,
+                    t,
+                    format!("{} {links} links", reply.status),
+                )
+            }
+            Err(e) => self.emit(client, "ais-hg-fetch-cof", false, t, e.to_string()),
+        }
+        if lib && !run.library.is_nil() {
+            let t = Instant::now();
+            let lib_root = run.library;
+            match run.server_folder(lib_root, Api::Library).await {
+                Ok(Some((_, listing, _))) => self.emit(
+                    client,
+                    "ais-hg-fetch-library",
+                    !listing.is_empty(),
+                    t,
+                    format!("{} entries", listing.len()),
+                ),
+                other => self.emit(
+                    client,
+                    "ais-hg-fetch-library",
+                    false,
+                    t,
+                    format!("{:?}", other.map(|f| f.is_some())),
+                ),
+            }
+        }
+    }
+
+    /// Home again: what the other grid's region said it did is what the home grid has.
+    async fn ais_hg_home_after(&mut self, run: &mut Run, done: &HgDone) {
+        let client = run.client.clone();
+        let t = Instant::now();
+        let mut problems = Vec::new();
+        let mut checked = 0;
+        if let Some((id, name)) = &done.renamed_item {
+            checked += 1;
+            match run.server_item(*id, Api::Inventory).await {
+                Ok(Some(i)) if &i.name == name => {}
+                other => problems.push(format!(
+                    "renamed item: {:?}",
+                    other.map(|i| i.map(|i| i.name))
+                )),
+            }
+        }
+        if let Some((id, name)) = &done.renamed_folder {
+            checked += 1;
+            match run.server_folder(*id, Api::Inventory).await {
+                Ok(Some((c, _, _))) if &c.name == name => {
+                    if done.favorite == Some(*id) && !c.favorite {
+                        problems.push("the favorite set abroad is not set at home".into());
+                    }
+                }
+                other => problems.push(format!(
+                    "renamed folder: {:?}",
+                    other.map(|f| f.map(|f| f.0.name))
+                )),
+            }
+        }
+        if let Some(id) = done.made_folder {
+            checked += 1;
+            if !matches!(run.server_folder(id, Api::Inventory).await, Ok(Some(_))) {
+                problems.push("the folder made abroad is not at home".into());
+            }
+        }
+        if let Some((id, tex)) = done.thumbnail {
+            checked += 1;
+            match run.read_metadata(id, false).await {
+                Ok((th, _)) if th == tex => {}
+                other => problems.push(format!("thumbnail at home: {other:?}")),
+            }
+        }
+        if let Some(id) = done.removed_item {
+            checked += 1;
+            if !matches!(run.server_item(id, Api::Inventory).await, Ok(None)) {
+                problems.push("the item removed abroad is still at home".into());
+            }
+        }
+        if let Some((id, did)) = done.removed_folder {
+            checked += 1;
+            let there = matches!(run.server_folder(id, Api::Inventory).await, Ok(Some(_)));
+            if there == did {
+                problems.push(format!(
+                    "folder delete: the region said done {did}, at home present {there}"
+                ));
+            }
+        }
+        if let Some((_, inner, did)) = done.purged {
+            checked += 1;
+            let there = matches!(run.server_folder(inner, Api::Inventory).await, Ok(Some(_)));
+            if there == did {
+                problems.push(format!(
+                    "purge: the region said done {did}, at home the subfolder present {there}"
+                ));
+            }
+        }
+        self.emit(
+            &client,
+            "ais-hg-home-agrees",
+            problems.is_empty(),
+            t,
+            format!("{checked} changes read back; {}", problems.join("; ")),
+        );
     }
 }
 
