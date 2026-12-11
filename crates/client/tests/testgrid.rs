@@ -952,6 +952,8 @@ async fn a_move_never_confirmed_goes_back_when_the_wait_expires() {
         .expect("the test grid starts");
     let http = reqwest::Client::new();
     let (client, mut network) = Client::new(http.clone());
+    // shorter timeouts are for an OpenSim grid only (the grid guard)
+    client.set_grid(ferro_client::GridKind::from_login_uri(&grid.login_uri()));
     network.set_timeouts(ferro_client::Timeouts {
         transit: Duration::from_secs(2),
         ..Default::default()
@@ -1360,5 +1362,153 @@ async fn scripts_saved_an_objects_contents_and_a_scripts_state() {
             })
             .await
     );
+    assert!(matches!(r.logout().await, End::LoggedOut));
+}
+
+/// A sweep of the region's parcels on a grid the guard covers (this client was not told the
+/// grid: Unknown) keeps the guard's bound whatever the caller asks: at most the requests asked
+/// for, at least SL_SWEEP_SPACING apart, and what is known so far kept as incomplete.
+#[tokio::test]
+async fn a_parcel_sweep_on_a_guarded_grid_is_bounded_and_paced() {
+    use ferro_client::parcels::{ParcelSweep, SL_SWEEP_SPACING};
+    // no bitmaps: every cell must be asked for, thousands of requests unbounded
+    let r = connect_to(GridConfig {
+        parcel_bitmaps: false,
+        ..GridConfig::default()
+    })
+    .await;
+    assert!(r.client.grid().guarded());
+    let asked = |grid: &TestGrid| {
+        grid.count(|s| matches!(s, Seen::ParcelPropertiesRequest { sequence } if *sequence > 0))
+    };
+    let before = asked(&r.grid);
+    let t = std::time::Instant::now();
+    let parcels = r
+        .client
+        .region_parcels_within(ParcelSweep {
+            max_requests: Some(6),
+            spacing: Duration::ZERO,
+        })
+        .await
+        .expect("the sweep");
+    let took = t.elapsed();
+    assert_eq!(asked(&r.grid) - before, 6, "the bound asked for");
+    assert!(
+        took >= SL_SWEEP_SPACING * 5,
+        "the guard's spacing: {took:?}"
+    );
+    assert!(!parcels.complete);
+    assert!(!parcels.parcels.is_empty());
+    assert_eq!(
+        r.client.state().region_parcels.map(|p| p.complete),
+        Some(false)
+    );
+    r.logout().await;
+}
+
+/// AIS v3 as the viewer drives it, against the grid's: the background fetch versions every
+/// folder, a create, a rename and metadata keep the viewer's model as the server has it, a `tid`
+/// retry replays and a reused one is refused, protected folders stay, item creation is refused.
+#[tokio::test]
+async fn ais_v3_keeps_the_viewers_model_as_the_server_has_it() {
+    use ferro_client::ais::{self, Api, Model};
+    use ferro_llsd::{Llsd, llsd_map};
+    use ferro_testgrid::inventory;
+
+    let r = connect_to(GridConfig {
+        ais: true,
+        ..GridConfig::default()
+    })
+    .await;
+    assert!(r.client.ais_available().await.expect("the caps"));
+    let root = r.client.state().inventory_root;
+    let mut model = Model::new();
+    let report = r.client.ais_background_fetch(&mut model, root, None).await;
+    assert!(
+        report.failures.is_empty() && report.repeated.is_empty() && report.unversioned.is_empty(),
+        "{report:?}"
+    );
+    assert!(model.items.contains_key(&inventory::NOTECARD));
+    assert!(model.categories.contains_key(&inventory::SUB));
+
+    // a folder made, and the same request again: the same answer, one folder
+    let tid = Uuid::new_v4();
+    let made_in = |name: &str| {
+        llsd_map! { "categories" => Llsd::Array(vec![ais::create_category_llsd(root, name, -1)]) }
+    };
+    let create = ais::create_inventory(root, made_in("Made"), tid);
+    let (first, applied) = r
+        .client
+        .ais_apply(&mut model, &create)
+        .await
+        .expect("create");
+    assert_eq!(first.status, 200);
+    let made = applied.categories_created[0];
+    assert!(applied.versions.contains_key(&root));
+    let again = r.client.ais_send(&create).await.expect("replay");
+    assert_eq!((again.status, &again.raw), (first.status, &first.raw));
+    let reused = ais::create_inventory(root, made_in("Other"), tid);
+    assert_eq!(r.client.ais_send(&reused).await.expect("reuse").status, 409);
+
+    // renamed; an item given a thumbnail and marked favorite
+    let rename = ais::update_category(made, llsd_map! { "name" => "Renamed" });
+    let (reply, _) = r
+        .client
+        .ais_apply(&mut model, &rename)
+        .await
+        .expect("rename");
+    assert!(reply.ok());
+    assert_eq!(model.categories[&made].name, "Renamed");
+    let thumb = Uuid::from_u128(0x7e57);
+    let meta = llsd_map! {
+        "thumbnail" => llsd_map! { "asset_id" => thumb.to_string() },
+        "favorite" => llsd_map! { "toggled" => true },
+    };
+    let req = ais::update_item(inventory::NOTECARD, meta);
+    let (reply, _) = r
+        .client
+        .ais_apply(&mut model, &req)
+        .await
+        .expect("metadata");
+    assert!(reply.ok());
+    let note = &model.items[&inventory::NOTECARD];
+    assert_eq!((note.thumbnail, note.favorite), (thumb, true));
+
+    // the viewer's root as the server's: same version, same listing
+    let mut fresh = Model::new();
+    let req = ais::fetch_children(&root.to_string(), Api::Inventory, false, 0);
+    r.client.ais_apply(&mut fresh, &req).await.expect("fetch");
+    assert_eq!(
+        fresh.categories[&root].version,
+        model.categories[&root].version
+    );
+    assert_eq!(fresh.listing(root), model.listing(root));
+
+    // removed; a protected folder stays; items are not made through AIS
+    let (reply, applied) = r
+        .client
+        .ais_apply(&mut model, &ais::remove_category(made))
+        .await
+        .expect("remove");
+    assert!(reply.ok() && applied.deleted.contains(&made));
+    assert!(!model.categories.contains_key(&made));
+    let trash = r
+        .client
+        .ais_send(&ais::remove_category(inventory::TRASH))
+        .await
+        .expect("trash");
+    assert_eq!(trash.status, 403);
+    let item = llsd_map! { "items" => Llsd::Array(vec![llsd_map! { "name" => "x" }]) };
+    let req = ais::create_inventory(root, item, Uuid::new_v4());
+    assert_eq!(r.client.ais_send(&req).await.expect("item").status, 501);
+    assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+    assert!(matches!(r.logout().await, End::LoggedOut));
+}
+
+/// Without InventoryAPIv3 in the seed, there is no AIS.
+#[tokio::test]
+async fn no_ais_without_its_capability() {
+    let r = connect().await;
+    assert!(!r.client.ais_available().await.expect("the caps"));
     assert!(matches!(r.logout().await, End::LoggedOut));
 }

@@ -63,6 +63,10 @@ pub struct LoginResponse {
     #[allow(dead_code)]
     pub secure_session_id: Uuid,
     pub inventory_root: Uuid,
+    /// The library's root folder and its owner (`inventory-lib-root`, `inventory-lib-owner`);
+    /// nil when the grid gives none.
+    pub library_root: Uuid,
+    pub library_owner: Uuid,
     /// What uploading a sound costs, when the grid says (Second Life's
     /// `account_level_benefits`, as Aurora's Prices::from_login reads them).
     pub sound_upload_cost: Option<i32>,
@@ -299,6 +303,9 @@ fn build_params(req: &LoginRequest) -> Llsd {
     // What a bot needs: its inventory root, its buddies and display names.
     let options: Vec<Llsd> = [
         "inventory-root",
+        // the library's root and owner, as the viewer asks for them (LLStartUp): AIS fetches it
+        "inventory-lib-root",
+        "inventory-lib-owner",
         "buddy-list",
         "display_names",
         "adult_compliant",
@@ -336,6 +343,8 @@ fn parse_success(v: &Llsd) -> Result<LoginResponse, LoginError> {
         seed_capability: v["seed_capability"].as_str().to_owned(),
         message: v["message"].as_str().to_owned(),
         inventory_root: v["inventory-root"][0]["folder_id"].as_uuid(),
+        library_root: v["inventory-lib-root"][0]["folder_id"].as_uuid(),
+        library_owner: v["inventory-lib-owner"][0]["agent_id"].as_uuid(),
         sound_upload_cost: match &v["account_level_benefits"]["sound_upload_cost"] {
             Llsd::Integer(n) if *n >= 0 => Some(*n),
             _ => None,
@@ -519,6 +528,30 @@ mod tests {
             "https://lindenlab.com.other.example/"
         ));
         assert!(!may_follow("https://grid.example/", "ftp://grid.example/"));
+    }
+
+    /// A login to an OpenSim grid is never sent on to Second Life, by a redirect or an
+    /// "indeterminate" answer: the guard decided from the login address stays true.
+    #[test]
+    fn an_opensim_login_is_never_sent_on_to_second_life() {
+        use crate::grid::GridKind;
+        let from = "http://127.0.0.1:9000/";
+        assert_eq!(GridKind::from_login_uri(from), GridKind::OpenSim);
+        for to in [
+            SL_MAIN_GRID,
+            "https://login.aditi.lindenlab.com/cgi-bin/login.cgi",
+            "https://id.secondlife.com/",
+            "http://127.0.0.1.secondlife.io:9000/",
+        ] {
+            assert!(!may_follow(from, to), "{to}");
+            assert_eq!(GridKind::from_login_uri(to), GridKind::SecondLife, "{to}");
+        }
+        // from one Linden login server to another: Second Life all along
+        assert!(may_follow(
+            SL_MAIN_GRID,
+            "https://login2.agni.lindenlab.com/cgi-bin/login.cgi"
+        ));
+        assert!(GridKind::from_login_uri(SL_MAIN_GRID).guarded());
     }
 
     #[test]

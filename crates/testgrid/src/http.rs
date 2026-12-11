@@ -92,6 +92,21 @@ async fn route(shared: &Arc<Shared>, req: Request) -> Response {
         }
         return crate::login::handle(shared, &req.body);
     }
+    // AIS: /cap/<session>/<region>/ais/<the operation's path>
+    let segments: Vec<&str> = path.trim_matches('/').splitn(5, '/').collect();
+    if let ["cap", n, region, "ais", ..] = segments[..] {
+        let rest = format!(
+            "/{}{}{query}",
+            segments.get(4).unwrap_or(&""),
+            if query.is_empty() { "" } else { "?" }
+        );
+        return match (n.parse(), region.parse()) {
+            (Ok(n), Ok(region)) => {
+                crate::caps::handle(shared, n, region, "ais", &req.method, &rest, &req.body).await
+            }
+            _ => Response::status(404),
+        };
+    }
     // /cap/<session>/<region>/<name>, GetDisplayNames with a slash and a query after it
     let mut parts = path.trim_matches('/').split('/');
     match (

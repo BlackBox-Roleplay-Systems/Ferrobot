@@ -528,6 +528,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "ferro-client",
+ "ferro-llsd",
  "ferro-testgrid",
  "glam",
  "log",

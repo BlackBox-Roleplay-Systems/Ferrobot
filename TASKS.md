@@ -548,6 +548,23 @@ baking: the bot says so and goes on.
 - 🟡 Rate limit on the commands that change things (FERRO_RATE_LIMIT, 60 a minute, bursts of 20;
   they wait their turn up to a minute, then "Too many commands [Retry later]")
 - 🟡 Published image with versioned tags (done in phase 1, see there)
+- 🟡 Second Life guard (`ferro_client::grid`, `sl_guard.rs`): one place decides the grid's kind
+  (`GridKind`: OpenSim, Unknown, SecondLife) from the login address before the login (hosts under
+  lindenlab.com, secondlife.com, secondlife.io; look-alikes and addresses that do not parse are
+  guarded too), made stricter afterwards by the seed capability's host and the simulator's
+  version. No setting turns it off. On a guarded grid: the client puts in no faults and drops the
+  test timeouts (FERRO_REGION_TIMEOUT, FERRO_EVENT_QUEUE_ERRORS) for the viewer's; ferro-probe
+  refuses to run, whatever the scenario, before any traffic; a command listed in
+  `sl_guard::OFF_COMMANDS` answers "Unavailable on this grid" (none listed: every command is
+  SecondBot's, meant for Second Life); the log says once at the login that the guard is on.
+  Tested on the test grid with a simulator calling itself "Second Life Server"
+- 🟡 Second Life guard, the human's decisions (2026-12-10): FERRO_RELOG_DELAY is at least 10 s
+  on Second Life (0 included); FERRO_RATE_LIMIT at most 60 a minute, the shipped default (0, no
+  limit, and looser values get 60; lowered at the first command when the grid is found to be
+  Second Life only after the login); UpdateListOfParcels at most 128 cell requests 250 ms apart
+  (`parcels::ParcelSweep`; a caller may be stricter, never looser), what is known kept as
+  incomplete. Decided, no change: the ChatGPT service stays on; the mass group commands have no
+  limit beyond the rate limit. The login's log line lists what the guard changes
 
 ## Test platform
 
@@ -566,6 +583,17 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   of a name dropped, as a network that loses them; tested on the test grid
 - 🟡 `unreachable`: the teleport fails and the bot stays where it was, online (the client goes back
   to the region left, see Regions)
+- 🟡 `ais`: AIS v3 driven as the viewer drives it (`ferro_client::ais`: the AISAPI requests, the
+  viewer's model as AISUpdate keeps it, its background fetch, thumbnail uploads) through
+  Tranquillity's AIS checklist (checks 1 to 20; 18, the IAR round trip, skipped), its limits and
+  tid retries, after a relog and a region restart; the test grid has a small AIS (fetch, create,
+  PATCH, DELETE, purge, tid receipts). Run on Tranquillity 1.2 RC (84f37a0ee7, 2026-12-10, three
+  runs alike): the region drops the query string of every AIS request (no tid, depth or children),
+  so the viewer's background fetch never versions the folders and tid retries apply twice, and the
+  thumbnail upload cap answers 404 to its first POST; the other checks pass, and again after a
+  relog and a region restart
+- ⬜ `ais` on the test grid: the slam, COPY from the library, FetchCOF, links and orphans are not
+  served by its AIS yet
 - 🟡 `restart` (OpenSim's RemoteAdmin, `--remote-admin-password-file`): the neighbour's circuit
   closes and opens again; the home region's notice, the end of the session ("The simulator is going
   down."), a new login once it is back. Run on four NGC regions (2026-11-18)
@@ -603,6 +631,11 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   a notecard written there read back. Run on two Tranquillity Hypergrid standalones on one host on
   21 November 2026: both fail with `OutboundPermission` at Tranquillity's default (false; the items
   reach the home inventory, their assets stay on the other grid), both pass with it set to true
+- 🟡 `hg-social` (`--hg-region`, `--hg-partner`, `--hg-login-uri`): a Hypergrid visitor's chat, IMs
+  and friendship with a resident of the other grid, IMs between the grids once home, the friendship
+  in both grids' buddy lists and online status, its end. Run on two Tranquillity Hypergrid
+  standalones on PostgreSQL on 10 December 2026: all right but the end, which reaches only the
+  side that ended it (HGFriendsModule.Delete reads the friend's last name as its grid's address)
 - 🟡 `kick`: the region console's `kick user`, plain and with `--force`, through RemoteAdmin's
   `admin_console_command`; the agent must be in the home region and the neighbour first, then the
   bot must be told the operator's message, both regions must let the agent go

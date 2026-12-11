@@ -13,6 +13,7 @@
 //! closed circuit, a region gone silent, a failing event queue. Each feature that talks to a
 //! region adds what it needs here (ROADMAP phase 1).
 
+mod ais;
 mod caps;
 pub mod discord;
 mod groups;
@@ -77,6 +78,14 @@ pub struct GridConfig {
     /// What uploading a sound costs, in the login reply's `account_level_benefits` (Second
     /// Life's); `None`: no benefits in the reply, as OpenSim's.
     pub sound_upload_cost: Option<i32>,
+    /// The simulator's version, in AgentMovementComplete's ChannelVersion: "Second Life Server
+    /// …" makes the grid look like Second Life to the client's guard.
+    pub simulator_version: String,
+    /// The Outskirts' ParcelProperties carry its bitmap (true): false, they carry none, so that
+    /// a sweep of the region's parcels must ask cell by cell.
+    pub parcel_bitmaps: bool,
+    /// Whether the seed grants `InventoryAPIv3` (AIS v3, [`ais`]); off, as on a grid without it.
+    pub ais: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +162,9 @@ impl Default for GridConfig {
             member_data_cap: true,
             agent_profile_cap: false,
             sound_upload_cost: Some(10),
+            simulator_version: "Ferrobot Test Grid 1.0".into(),
+            parcel_bitmaps: true,
+            ais: false,
         }
     }
 }
@@ -622,6 +634,8 @@ struct State {
     ban_reply: BanReply,
     /// The bot's inventory.
     inventory: inventory::Inventory,
+    /// What AIS keeps besides it: versions, metadata, receipts.
+    ais: ais::AisState,
     /// The bot's L$.
     balance: i32,
     /// Files on the grid's web server (`/files/<name>`), for the commands that download one.
@@ -894,6 +908,7 @@ impl TestGrid {
                 active_group,
                 bans: HashMap::new(),
                 inventory: inventory::Inventory::default(),
+                ais: ais::AisState::default(),
                 balance: 500,
                 files: HashMap::new(),
                 asset_uploads: HashMap::new(),

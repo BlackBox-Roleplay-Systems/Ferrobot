@@ -15,7 +15,7 @@ All settings come from environment variables.
 | `FERRO_LOGIN_URI` | Second Life | Another grid's login address (`secondlife`: Second Life) |
 | `FERRO_START` | `last` | `last`, `home`, or `Region Name/x/y/z` |
 | `FERRO_RELOG` | `true` | Log in again after the connection is lost |
-| `FERRO_RELOG_DELAY` | `60` | Seconds to wait before logging in again |
+| `FERRO_RELOG_DELAY` | `60` | Seconds to wait before logging in again (at least 10 on Second Life) |
 | `FERRO_REGION_TIMEOUT` | `100` | Seconds without a packet from the region before the connection counts as lost, as the viewer. For tests: keep the default on a grid |
 | `FERRO_EVENT_QUEUE_ERRORS` | `15` | Quick event queue failures in a row (1 s + 3 s more after each) before the queue counts as lost and the bot logs in again, as the viewer. For tests: keep the default on a grid |
 | `FERRO_NEIGHBOURS` | `false` | Keep circuits to the neighbour regions, as a viewer does: a crossing then moves in over the circuit already open, and the regions see the bot's child agents. For tests of crossings; a bot needs none |
@@ -56,7 +56,7 @@ All settings come from environment variables.
 | `FERRO_HOME_AFTER` | `1` | Minutes away before it goes home |
 | `FERRO_HOME_SEEK` | `true` | At home, go to the spot given |
 | `FERRO_HOME_SIT` | (none) | At home, sit on this object (its key); a Stand command stops it until the next login |
-| `FERRO_RATE_LIMIT` | `60` | Commands that change things in world (invites, ejects, chat…) per minute, bursts of 20; they wait their turn, up to a minute. `0`: no limit |
+| `FERRO_RATE_LIMIT` | `60` | Commands that change things in world (invites, ejects, chat…) per minute, bursts of 20; they wait their turn, up to a minute. `0`: no limit (on Second Life, at most 60 a minute: `0` and higher values become 60) |
 | `FERRO_RELAY_1`, `FERRO_RELAY_2`… | (none) | Relays, in SecondBot's short form: `sType::localchat{}sFilter::avatar{}tType::webhook{}tConfig::https://…` |
 | `FERRO_DISCORD` | `false` | Discord: the bot on a Discord server (see "Discord" below) |
 | `FERRO_DISCORD_SERVER`, `FERRO_DISCORD_TOKEN` | (none) | The Discord server's ID, the Discord bot's token (a secret, never logged) |
@@ -511,6 +511,23 @@ page. The signature carries the time: the host's clock must be right (NTP), as w
 
 In Second Life, mark the account as a **scripted agent** (account settings on secondlife.com), as the grid's rules ask of bots.
 
+### The Second Life guard
+
+Ferrobot tells Second Life from OpenSim by the login address (hosts under lindenlab.com,
+secondlife.com and secondlife.io, and anything that looks like them or does not parse, count as
+Second Life), then by what the grid says (the seed capability's host, the simulator's version).
+No setting turns the guard off. The log says once, at the login, that it is on and what it
+changes. On Second Life:
+
+| Feature | On Second Life | Why |
+|---|---|---|
+| `FERRO_REGION_TIMEOUT`, `FERRO_EVENT_QUEUE_ERRORS` | off: the viewer's timeouts | test settings; a bot relogging faster than a viewer |
+| `FERRO_RELOG_DELAY` | at least 10 s (`0` included) | no kick-and-back-at-once loops |
+| `FERRO_RATE_LIMIT` | at most 60 a minute, bursts of 20 (`0` included) | the bot's shipped default, as a ceiling |
+| `UpdateListOfParcels` | at most 128 cell requests, 250 ms apart (32 s at most); what is known is kept | one request per parcel is needed, and a region holds at most 128 lots of 512 m² |
+| ferro-probe (test platform, grid survey) | refused before any traffic | a test and load tool for OpenSim |
+| Every command, the relays, masters, inventory, movement, ChatGPT, group commands | on | Ferrobot's features are meant for Second Life; group commands stay under the rate limit |
+
 `ferrobot healthcheck` (the image's Docker `HEALTHCHECK`) exits with 0 while the bot is online, or
 offline for less than 10 minutes (a relog), and with 1 otherwise.
 
@@ -592,6 +609,7 @@ cargo run -p ferro-probe -- --login-uri http://127.0.0.1:8002/ --user "Test User
 | `vanish` | stops without a logout and sends nothing, then logs in again once the region has timed it out (75 s): the login must work at once |
 | `hypergrid` | to a region of another grid (`--hg-region host:port:Region`, through that grid's gatekeeper), a teleport inside it, over the border to its neighbour (`--hg-near`) and back, home through the other grid's map (`host:port:Home`, the home grid's address from `--login-uri`), then the home grid's own teleports; needs a second grid with Hypergrid on, so not in `all` |
 | `hg-content` | content made on another grid, used at home: at a region of another grid (`--hg-region`) the bot makes a box and takes it into its inventory and writes a notecard, goes home, then rezzes the box and reads the notecard. Both pass only if the other grid sent the content home (Tranquillity: `[HGInventoryAccessModule] OutboundPermission = true` there); needs a second grid with Hypergrid on, so not in `all` |
+| `hg-social` | IMs and a friendship across two grids: a resident of the other grid (`--hg-partner "First Last"`, the bot's password, logged in through `--hg-login-uri` at the `--hg-region` region) and the bot, visiting there, hear each other's local chat and IM each other; the local offers friendship, the visitor accepts and each sees the other online. Home again, the home grid asks the bot to confirm the friendship made away (accepted), then IMs go between the grids both ways. Both log in again: each buddy list has the friend of the other grid, online; the partner's logout and login are seen from home. The bot ends the friendship from home: the partner must be told, and neither next login may list it. Whatever is left on either side is ended last (`hg-cleanup-friendship`), so that the next run starts clean. One bot; no RemoteAdmin (the partner's account is the other grid's own); not in `all` |
 | `kick` | the region console's `kick user` with a message, run through RemoteAdmin, then the same with `--force`: the bot must be told the operator's message, the home region and the neighbour (its child agent) must let the agent go, and the next login must work at once; needs `--remote-admin-password-file` with `admin_console_command` and `admin_get_agents` among the region's `enabled_methods` |
 | `bake` | server-side baking: the login's bake and one asked for, every bake fetched through the region (ViewerAsset) and from the login's `agent_appearance_service`, in the home region, the neighbour and after a new login; needs a region with `[Appearance] ServerSideBaking = true`, so not in `all` |
 | `bom` | a test outfit of the probe's own textures (`crates/probe/fixtures`): a Universal layer painting the left arm, left leg and aux 1-3, and a skirt; worn, every channel baked and served, kept through teleports to the neighbour and back, cleared when taken off, the old bakes kept; needs server-side baking, so not in `all` |
@@ -600,6 +618,7 @@ cargo run -p ferro-probe -- --login-uri http://127.0.0.1:8002/ --user "Test User
 | `objects` | the bot's own objects: makes a box beside it, moves it, takes it into the Objects folder, rezzes the item again, deletes it (a copy should land in the Trash), wears the item (the region picks the point) and takes it off; then makes a box, restarts the home region through RemoteAdmin, logs in again and finds the box where it was, and deletes it; needs `--remote-admin-password-file`, one bot, so not in `all` |
 | `inventory` | the bot's inventory: the system folders (Objects, Notecards, Textures, Trash, Current Outfit needed, the others noted), a folder made, renamed and put under another, a notecard written, moved into it, read and renamed, another thrown away (in the Trash) and brought back, a texture of the probe's uploaded and fetched back byte for byte; after a new login all of it is where it was left, then the test folders go to the Trash; not in `all` |
 | `social` | with the partner (as `group-admin`'s, made through RemoteAdmin when missing): local chat heard, an IM delivered, a friendship offered and accepted (each sees the other online, the partner's next login lists the bot), an IM sent while the partner is offline and read at its next login (RetrieveInstantMessages; needs an offline message module on the region), the friendship ended (the partner is told), a teleport offer to the partner in `--near` accepted (it arrives near the bot), a notecard given, accepted and read in the partner's inventory; needs `--remote-admin-password-file`, so not in `all` |
+| `ais` | AIS v3 (InventoryAPIv3, LibraryAPIv3) driven as the Second Life viewer drives it, through Tranquillity's operator checklist for turning it on (checks 1 to 20): the viewer's background fetch from an empty cache (every folder versioned, none fetched over and over, the same tree as FetchInventoryDescendents2), a deep folder, worn items' names, renames, deletes, Empty Trash, a library folder copied and worn, an outfit worn through the Current Outfit Folder, a wearable saved, thumbnails (assigned and uploaded, for an item, a folder and an object's item), favorites, sale and permissions, folder types (protected ones refused), orphans (with a fixture item the rig made without a parent), links; the limits (items not made through AIS, library writes refused) and `tid` retries; then everything again after a relog and a region restart (RemoteAdmin), and its test folder removed. The viewer's model of the inventory is kept as its AISUpdate keeps it and checked against the server after each change. Skipped when the seed gives no InventoryAPIv3; not in `all` |
 | `scripts` | a script made in the inventory (Scripts folder) and its source saved (UpdateScriptAgent; OpenSim stores it without compiling), put into a box it makes, read back from the box's contents (RequestTaskInventory and the file by xfer); it must start (its state_entry speaks), the region tells which engine runs it (ScriptRunningReply; Tranquillity names it to a client that asked the seed for SetScriptEngine), a touch is answered with a dialog whose button the bot presses and the script hears, stopped it ignores a touch, it starts again, a reset runs state_entry again, its source saved inside the box (UpdateScriptTask) compiles and runs, a deliberate error is reported by the compiler; then the box is deleted; not in `all` |
 
 `all` is `local,near,far,cross`. The regions are `--home`, `--near` (east of home), `--far` and

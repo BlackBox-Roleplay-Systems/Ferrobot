@@ -163,6 +163,16 @@ impl Network {
     }
 
     /// From the next session on.
+    /// The timeouts a session runs with: shorter ones are for tests, never on Second Life (the
+    /// grid guard, crate::grid), where they would log the bot out and in again too often.
+    fn effective_timeouts(&self) -> Timeouts {
+        if self.shared.state().grid.guarded() && self.timeouts != Timeouts::default() {
+            log::warn!("Second Life guard: test timeouts ignored, the viewer's are used");
+            return Timeouts::default();
+        }
+        self.timeouts
+    }
+
     pub fn set_timeouts(&mut self, timeouts: Timeouts) {
         self.timeouts = timeouts;
     }
@@ -191,21 +201,28 @@ impl Network {
             st.mute_list = None;
             st.away = false;
             st.inventory_root = login.inventory_root;
+            st.library_root = login.library_root;
+            st.library_owner = login.library_owner;
             st.agent_appearance_service = login.agent_appearance_service.clone();
             st.sound_upload_cost = login.sound_upload_cost;
         }
         self.shared
             .names()
             .insert(login.agent_id, &login.first_name, &login.last_name);
+        self.shared.learn_grid(
+            crate::grid::GridKind::from_url(&login.seed_capability),
+            "the seed capability's host",
+        );
         // requests left from before this session have no one waiting any more
         while self.requests.try_recv().is_ok() {}
+        let timeouts = self.effective_timeouts();
         let end = run(
             &self.http,
             login,
             shutdown,
             &mut self.requests,
             &self.shared,
-            self.timeouts,
+            timeouts,
             self.neighbours,
         )
         .await;
@@ -1310,6 +1327,9 @@ impl Session<'_> {
                     let _ = reply.send(answer);
                 });
             }
+            Request::Capability { name, reply } => {
+                let _ = reply.send(self.caps.get(name).cloned());
+            }
             Request::ViewerAsset { kind, asset, reply } => {
                 // LLViewerAssetStorage: GET <ViewerAsset>?<kind>=<asset>
                 let Some(cap) = self.caps.get("ViewerAsset").cloned() else {
@@ -1620,6 +1640,7 @@ impl Session<'_> {
         };
         #[cfg(feature = "faults")]
         if let Some(info) = ferro_msg::message_info(pkt.id)
+            && self.shared.faults_on()
             && self.shared.faults.take_message(info.name)
         {
             log::warn!("fault: {} dropped", info.name);
@@ -1668,6 +1689,17 @@ impl Session<'_> {
             self.send(&reply, true);
         } else if id == AgentMovementComplete::ID {
             let m: AgentMovementComplete = pkt.decode()?;
+            let version = field_str(&m.sim_data.channel_version);
+            if !version.is_empty() {
+                self.shared.learn_grid(
+                    crate::grid::GridKind::from_text(&version),
+                    "the simulator's version",
+                );
+                self.shared.state_mut().simulator_version = version;
+                if self.shared.state().grid.guarded() {
+                    self.timeouts = Timeouts::default();
+                }
+            }
             self.position = m.data.position;
             if !self.arrived {
                 self.on_arrival(m.data.region_handle);
@@ -2300,7 +2332,7 @@ impl Session<'_> {
             .unwrap_or_default();
         log::debug!("event: {} {fields:?}", e.message);
         #[cfg(feature = "faults")]
-        if self.shared.faults.take_event(&e.message) {
+        if self.shared.faults_on() && self.shared.faults.take_event(&e.message) {
             log::warn!("fault: {} dropped", e.message);
             return None;
         }
@@ -2632,6 +2664,27 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
+    /// Shorter timeouts are for tests on OpenSim: on Second Life, or a grid not known to be
+    /// OpenSim, the session runs with the viewer's.
+    #[test]
+    fn test_timeouts_only_on_opensim() {
+        let short = Timeouts {
+            region_silence: Duration::from_secs(2),
+            event_queue_errors: 1,
+            transit: Duration::from_secs(1),
+        };
+        for (kind, expected) in [
+            (crate::GridKind::OpenSim, short),
+            (crate::GridKind::Unknown, Timeouts::default()),
+            (crate::GridKind::SecondLife, Timeouts::default()),
+        ] {
+            let (client, mut network) = crate::Client::new(reqwest::Client::new());
+            client.set_grid(kind);
+            network.set_timeouts(short);
+            assert_eq!(network.effective_timeouts(), expected, "{kind:?}");
+        }
+    }
+
     pub(super) fn login(sim_port: u16, seed: String) -> LoginResponse {
         LoginResponse {
             agent_id: uuid::Uuid::from_u128(1),
@@ -2645,6 +2698,8 @@ mod tests {
             message: String::new(),
             secure_session_id: uuid::Uuid::from_u128(4),
             inventory_root: uuid::Uuid::nil(),
+            library_root: uuid::Uuid::nil(),
+            library_owner: uuid::Uuid::nil(),
             sound_upload_cost: None,
             agent_appearance_service: None,
             home: None,

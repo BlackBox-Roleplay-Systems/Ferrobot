@@ -16,11 +16,13 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod ais;
 mod bake;
 mod bom;
 mod group_admin;
 mod groups;
 mod hg_content;
+mod hg_social;
 mod hypergrid;
 mod inventory;
 mod land;
@@ -45,6 +47,10 @@ const RESTART_DOWN_WAIT: Duration = Duration::from_secs(60);
 const RESTART_BACK_WAIT: Duration = Duration::from_secs(180);
 /// A logout this long had no LogoutReply: ferro-client waits 10 s for it, then ends the session.
 const NO_LOGOUT_REPLY: Duration = Duration::from_millis(9500);
+/// After a logout, before anything else: a person's relog takes seconds. On a grid the region
+/// tells Robust's presence service of the logout only after its LogoutReply, so a login a few
+/// milliseconds later is refused as "already logged in" (seen 3 ms after the reply).
+const RELOG_PAUSE: Duration = Duration::from_secs(3);
 
 /// One bot's probe.
 pub struct Probe {
@@ -121,6 +127,9 @@ impl Probe {
                 Scenario::Bake => self.bake(on).await,
                 Scenario::Objects => self.objects(on).await,
                 Scenario::Inventory => self.inventory(on).await,
+                Scenario::Ais => self.ais(on).await,
+                Scenario::AisHg => self.ais_hg(on).await,
+                Scenario::HgSocial => self.hg_social(on).await,
                 _ => {
                     self.scenario(&on.client, scenario).await;
                     continue;
@@ -143,10 +152,25 @@ impl Probe {
     /// As [`Probe::login`], for another account with the bot's password (a scenario's second
     /// avatar), at the middle of `region`.
     async fn login_as(&mut self, what: &str, user: &str, region: &str) -> Option<Online> {
+        let uri = self.opts.login_uri.clone();
+        self.login_at(what, &uri, user, region).await
+    }
+
+    /// As [`Probe::login_as`], through another grid's login address (hg-social's partner).
+    async fn login_at(
+        &mut self,
+        what: &str,
+        login_uri: &str,
+        user: &str,
+        region: &str,
+    ) -> Option<Online> {
         let (client, mut network) = Client::new(self.http.clone());
+        // main refused Second Life already; the client's guard keeps its faults off there too
+        client.set_grid(ferro_client::GridKind::from_login_uri(login_uri));
         network.set_neighbours(self.opts.neighbours);
         let mut events = client.subscribe();
-        let req = self.login_request_for(user, region);
+        let mut req = self.login_request_for(user, region);
+        req.login_uri = login_uri.to_owned();
         let t = Instant::now();
         let resp = match login::login(&self.http, &req).await {
             Ok(resp) => resp,
@@ -230,6 +254,10 @@ impl Probe {
             Err(_) => (false, "the session did not end".into()),
         };
         self.emit(&client, "logout", ok, t, note);
+        // as a person's relog, not a login milliseconds after the LogoutReply: a grid's region tells
+        // Robust's presence service of the logout after it has answered, and the login service
+        // refuses a login it still sees online ("already logged in")
+        tokio::time::sleep(RELOG_PAUSE).await;
     }
 
     /// The neighbour region restarts: its circuit closes, and opens again once it is back. Then
@@ -484,7 +512,10 @@ impl Probe {
             | Scenario::Kick
             | Scenario::Bake
             | Scenario::Objects
-            | Scenario::Inventory => {}
+            | Scenario::Inventory
+            | Scenario::Ais
+            | Scenario::AisHg
+            | Scenario::HgSocial => {}
             Scenario::Unreachable => {
                 let unreachable = o.unreachable.clone();
                 self.refused(
@@ -1007,5 +1038,18 @@ fn sample(client: &Client, since: Instant) -> Sample {
         region: region_name(&st),
         at: st.position,
         ms: since.elapsed().as_millis() as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relog_waits_as_a_person_would() {
+        // long enough for a grid region's presence logout to reach Robust after the LogoutReply,
+        // short against the login wait
+        assert!(RELOG_PAUSE >= Duration::from_secs(2));
+        assert!(RELOG_PAUSE < LOGIN_WAIT / 10);
     }
 }

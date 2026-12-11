@@ -31,6 +31,11 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // before any traffic, and before the password is read
+    if let Some(why) = opts.second_life_refusal() {
+        eprintln!("{why}");
+        return ExitCode::from(2);
+    }
     let Some(password) = secret(&opts.password_file, "--password-file") else {
         return ExitCode::from(2);
     };
