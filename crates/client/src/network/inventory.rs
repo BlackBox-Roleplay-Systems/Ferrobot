@@ -45,6 +45,14 @@ pub(crate) enum InventoryRequest {
         parent: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// CopyInventoryItem: a copy of an item of the bot's into a folder, under a new name or its
+    /// own (LLInventoryModel's copy_inventory_item).
+    CopyItem {
+        item: Uuid,
+        folder: Uuid,
+        name: Option<String>,
+        reply: oneshot::Sender<()>,
+    },
     /// UpdateInventoryItem: an item's name and description, as given, the rest as it is.
     UpdateItem {
         item: Box<InvItem>,
@@ -334,6 +342,27 @@ impl Session<'_> {
                 m.inventory_data = vec![move_inventory_item::InventoryData {
                     item_id: item,
                     folder_id: folder,
+                    new_name: name.map(|n| str_field(&n)).unwrap_or_default(),
+                }];
+                self.send(&m, true);
+                let _ = reply.send(());
+            }
+            InventoryRequest::CopyItem {
+                item,
+                folder,
+                name,
+                reply,
+            } => {
+                // copy_inventory_item (indra/newview/llviewerinventory.cpp): the item's owner in
+                // OldAgentID, the bot's own here
+                let mut m = CopyInventoryItem::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                m.inventory_data = vec![copy_inventory_item::InventoryData {
+                    callback_id: 0,
+                    old_agent_id: agent,
+                    old_item_id: item,
+                    new_folder_id: folder,
                     new_name: name.map(|n| str_field(&n)).unwrap_or_default(),
                 }];
                 self.send(&m, true);

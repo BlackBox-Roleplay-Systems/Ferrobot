@@ -424,6 +424,33 @@ pub fn invite_messages(
         .collect()
 }
 
+/// A notice in a group's list (GroupNoticesListReply, LLPanelGroupNotices::processNotices).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoticeEntry {
+    pub id: Uuid,
+    pub timestamp: u32,
+    pub from_name: String,
+    pub subject: String,
+    pub has_attachment: bool,
+    pub asset_type: u8,
+}
+
+/// The notices of a reply; the null entry a reply to an empty list carries is skipped.
+pub fn notices_reply(m: &msgs::GroupNoticesListReply) -> Vec<NoticeEntry> {
+    m.data
+        .iter()
+        .filter(|d| !d.notice_id.is_nil())
+        .map(|d| NoticeEntry {
+            id: d.notice_id,
+            timestamp: d.timestamp,
+            from_name: field_str(&d.from_name),
+            subject: field_str(&d.subject),
+            has_attachment: d.has_attachment,
+            asset_type: d.asset_type,
+        })
+        .collect()
+}
+
 /// The instant message text and binary bucket of send_group_notice: the subject and the message
 /// joined by "|", the attachment as an LLSD map of its item and owner, or the empty bucket.
 pub fn notice_to_send(
@@ -1024,6 +1051,26 @@ mod tests {
             )),
             [0, 3]
         );
+    }
+
+    #[test]
+    fn notice_list_skips_the_null_entry() {
+        use msgs::group_notices_list_reply::Data;
+        let entry = |id: u128, subject: &str| Data {
+            notice_id: Uuid::from_u128(id),
+            timestamp: 5,
+            from_name: b"Some One\0".to_vec(),
+            subject: format!("{subject}\0").into_bytes(),
+            has_attachment: id == 1,
+            asset_type: 7,
+        };
+        let mut m = msgs::GroupNoticesListReply::default();
+        m.data = vec![entry(1, "Hello"), entry(0, "")];
+        let list = notices_reply(&m);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].subject, "Hello");
+        assert_eq!(list[0].from_name, "Some One");
+        assert!(list[0].has_attachment);
     }
 
     #[test]

@@ -129,6 +129,7 @@ pub mod dialog {
     pub const GROUP_INVITATION: u8 = 3;
     pub const INVENTORY_OFFERED: u8 = 4;
     pub const GROUP_NOTICE: u8 = 32;
+    pub const GROUP_NOTICE_REQUESTED: u8 = 37;
     pub const FRIENDSHIP_OFFERED: u8 = 38;
     pub const FRIENDSHIP_ACCEPTED: u8 = 39;
     pub const INVENTORY_ACCEPTED: u8 = 5;

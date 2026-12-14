@@ -425,6 +425,46 @@ impl Client {
         Ok(created)
     }
 
+    /// A group's notices (GroupNoticesListRequest). Not limited to the groups the bot knows it
+    /// is in: a Hypergrid visitor's region may not list the visitor's own groups.
+    pub async fn group_notices(
+        &self,
+        group: Uuid,
+    ) -> Result<Vec<crate::groups::NoticeEntry>, ClientError> {
+        self.group_ask(crate::REQUEST_TIMEOUT, |reply| GroupRequest::Notices {
+            group,
+            reply,
+        })
+        .await
+    }
+
+    /// Open a notice (GroupNoticeRequest); the region answers with an IM of dialog
+    /// IM_GROUP_NOTICE_REQUESTED, the notice in its session.
+    pub async fn open_group_notice(&self, notice: Uuid) -> Result<(), ClientError> {
+        self.group_ask(crate::REQUEST_TIMEOUT, |reply| GroupRequest::OpenNotice {
+            notice,
+            reply,
+        })
+        .await
+    }
+
+    /// Take a notice's attachment into a folder: the answer to the notice's IM, `from` its
+    /// sender (the group), `notice` its session.
+    pub async fn accept_group_notice(
+        &self,
+        from: Uuid,
+        notice: Uuid,
+        folder: Uuid,
+    ) -> Result<(), ClientError> {
+        self.group_ask(crate::REQUEST_TIMEOUT, |reply| GroupRequest::AcceptNotice {
+            from,
+            notice,
+            folder,
+            reply,
+        })
+        .await
+    }
+
     /// Ask the grid for the group list again (SecondBot's ForceLoadGroups).
     pub async fn reload_groups(&self) -> Result<(), ClientError> {
         self.ask(|reply| Request::Group(GroupRequest::Reload { reply }))

@@ -322,6 +322,24 @@ impl Client {
         .await
     }
 
+    /// Copy an item of the bot's into a folder, under `name` when given (CopyInventoryItem).
+    /// The region does not answer here: the copy shows in the folder.
+    pub async fn copy_item(
+        &self,
+        item: Uuid,
+        folder: Uuid,
+        name: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let name = name.map(str::to_owned);
+        self.inventory_ask(|reply| InventoryRequest::CopyItem {
+            item,
+            folder,
+            name,
+            reply,
+        })
+        .await
+    }
+
     /// Rename an item where it is, as the viewer does: the item sent back with its new name
     /// (UpdateInventoryItem). A MoveInventoryItem's new name is what LibreMetaverse sends, and
     /// OpenSim drops it.

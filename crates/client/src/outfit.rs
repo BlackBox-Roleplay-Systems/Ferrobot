@@ -142,6 +142,28 @@ impl Client {
         .await
     }
 
+    /// Wear an object of the bot's (RezSingleAttachmentFromInv) without a link in the Current
+    /// Outfit Folder: as a Hypergrid visitor, whose outfit folder the other grid may not serve.
+    pub async fn attach_unlinked(&self, item: &InvItem) -> Result<(), ClientError> {
+        if item.asset_type != OBJECT {
+            return Err(ClientError::Refused("not an object".into()));
+        }
+        let item = Box::new(item.clone());
+        self.object_ask(|reply| ObjectRequest::Attach {
+            item,
+            add: true,
+            reply,
+        })
+        .await
+    }
+
+    /// Take off what was worn from an item (DetachAttachmentIntoInv), leaving the Current
+    /// Outfit Folder as it is.
+    pub async fn detach_unlinked(&self, item: Uuid) -> Result<(), ClientError> {
+        self.object_ask(|reply| ObjectRequest::Detach { item, reply })
+            .await
+    }
+
     /// Take off what was worn from an item, and its links in the Current Outfit Folder.
     pub async fn detach(&self, item: Uuid) -> Result<(), ClientError> {
         self.object_ask(|reply| ObjectRequest::Detach { item, reply })

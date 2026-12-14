@@ -20,6 +20,8 @@ use uuid::Uuid;
 /// IM_GROUP_INVITATION_ACCEPT, IM_GROUP_INVITATION_DECLINE (llinstantmessage.h)
 const GROUP_INVITATION_ACCEPT: u8 = 35;
 const GROUP_INVITATION_DECLINE: u8 = 36;
+/// IM_GROUP_NOTICE_INVENTORY_ACCEPTED (llinstantmessage.h)
+const GROUP_NOTICE_INVENTORY_ACCEPTED: u8 = 33;
 
 /// What a group request asks of the network task.
 #[derive(Debug)]
@@ -136,6 +138,24 @@ pub(crate) enum GroupRequest {
     },
     /// Ask again for the group list (AgentDataUpdateRequest).
     Reload { reply: oneshot::Sender<()> },
+    /// A group's notices (GroupNoticesListRequest), answered by GroupNoticesListReply.
+    Notices {
+        group: Uuid,
+        reply: oneshot::Sender<Vec<groups::NoticeEntry>>,
+    },
+    /// Open a notice (GroupNoticeRequest): the region answers with an IM_GROUP_NOTICE_REQUESTED.
+    OpenNotice {
+        notice: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// Take a notice's attachment into a folder (IM_GROUP_NOTICE_INVENTORY_ACCEPTED, the notice
+    /// in the session, the folder in the bucket), as LLOfferInfo answers a notice's offer.
+    AcceptNotice {
+        from: Uuid,
+        notice: Uuid,
+        folder: Uuid,
+        reply: oneshot::Sender<()>,
+    },
     /// Answer a group invitation (send_join_group_response): an IM to the group.
     AnswerInvite {
         group: Uuid,
@@ -164,6 +184,8 @@ pub(super) struct GroupWaits {
     chat_joins: HashMap<Uuid, Vec<oneshot::Sender<Result<(), String>>>>,
     /// CreateGroupReply names no request: answered in order.
     creates: VecDeque<oneshot::Sender<groups::GroupCreated>>,
+    /// Notice lists asked for, by group.
+    notices: HashMap<Uuid, Vec<oneshot::Sender<Vec<groups::NoticeEntry>>>>,
 }
 
 struct Gathering<T> {
@@ -252,6 +274,10 @@ impl GroupWaits {
         }
         self.chat_joins.retain(|_, v| !v.is_empty());
         self.creates.retain(|tx| !tx.is_closed());
+        for v in self.notices.values_mut() {
+            v.retain(|tx| !tx.is_closed());
+        }
+        self.notices.retain(|_, v| !v.is_empty());
     }
 }
 
@@ -418,6 +444,37 @@ impl Session<'_> {
                 m.agent_data.session_id = session;
                 m.agent_data.group_id = group;
                 self.send(&m, true);
+                let _ = reply.send(());
+            }
+            GroupRequest::Notices { group, reply } => {
+                let mut m = GroupNoticesListRequest::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                m.data.group_id = group;
+                self.send(&m, true);
+                self.groups.notices.entry(group).or_default().push(reply);
+            }
+            GroupRequest::OpenNotice { notice, reply } => {
+                let mut m = GroupNoticeRequest::default();
+                m.agent_data.agent_id = agent;
+                m.agent_data.session_id = session;
+                m.data.group_notice_id = notice;
+                self.send(&m, true);
+                let _ = reply.send(());
+            }
+            GroupRequest::AcceptNotice {
+                from,
+                notice,
+                folder,
+                reply,
+            } => {
+                self.send_im(
+                    from,
+                    GROUP_NOTICE_INVENTORY_ACCEPTED,
+                    notice,
+                    "",
+                    folder.as_bytes().to_vec(),
+                );
                 let _ = reply.send(());
             }
             GroupRequest::Join { group, reply } => {
@@ -649,6 +706,19 @@ impl Session<'_> {
                 let profile = groups::profile_reply(&m);
                 for tx in self.groups.profiles.remove(&profile.id).unwrap_or_default() {
                     let _ = tx.send(profile.clone());
+                }
+            }
+        } else if id == GroupNoticesListReply::ID {
+            let m: GroupNoticesListReply = pkt.decode()?;
+            if m.agent_data.agent_id == me {
+                let list = groups::notices_reply(&m);
+                for tx in self
+                    .groups
+                    .notices
+                    .remove(&m.agent_data.group_id)
+                    .unwrap_or_default()
+                {
+                    let _ = tx.send(list.clone());
                 }
             }
         } else if id == JoinGroupReply::ID {

@@ -2003,11 +2003,21 @@ impl Session<'_> {
             }
         } else if id == UpdateCreateInventoryItem::ID {
             let m: UpdateCreateInventoryItem = pkt.decode()?;
+            let mut added = Vec::new();
             for it in &m.inventory_data {
                 if let Some(tx) = self.created.remove(&it.callback_id) {
                     let _ = tx.send(it.item_id);
+                } else if m.agent_data.agent_id == self.login.agent_id {
+                    // an item the region made for the bot unasked, such as a group notice's
+                    // attachment taken (SendInventoryItemCreateUpdate with no callback)
+                    added.push(crate::events::AddedItem {
+                        id: it.item_id,
+                        name: field_str(&it.name),
+                        asset_type: i32::from(it.type_),
+                    });
                 }
             }
+            self.on_inventory_added(Some(added));
         } else if id == MapBlockReply::ID {
             let m: MapBlockReply = pkt.decode()?;
             self.on_map_blocks(&m);
