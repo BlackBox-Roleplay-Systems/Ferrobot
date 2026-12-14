@@ -22,6 +22,8 @@ mod bom;
 mod group_admin;
 mod groups;
 mod hg_content;
+mod hg_groups;
+mod hg_inventory;
 mod hg_social;
 mod hypergrid;
 mod inventory;
@@ -500,6 +502,8 @@ impl Probe {
             Scenario::LandFaults => self.land_faults(client).await,
             Scenario::Hypergrid => self.hypergrid(client).await,
             Scenario::HgContent => self.hg_content(client).await,
+            Scenario::HgInventory => self.hg_inventory(client).await,
+            Scenario::HgGroups => self.hg_groups(client).await,
             Scenario::Bom => self.bom(client).await,
             Scenario::Groups => self.groups(client).await,
             Scenario::GroupAdmin => self.group_admin(client).await,

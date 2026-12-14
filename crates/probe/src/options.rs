@@ -18,7 +18,8 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
                         hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
-                        social, scripts, ais, ais-hg, hg-social (all)
+                        social, scripts, ais, ais-hg, hg-social, hg-inventory,
+                        hg-groups (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
@@ -39,13 +40,13 @@ ferro-probe: teleports and crossings against real regions, timed and judged
   --login-wait SECS     abandoned-login: how long the region may keep a login whose viewer never
                         connects before the next login must work (150)
   --hg-region GATE:REGION
-                        hypergrid, hg-content, ais-hg, hg-social: a region of another grid, by its
-                        gatekeeper and name (host:port:Region); the bot goes there and comes back
-                        home through it
+                        hypergrid, hg-content, ais-hg, hg-social, hg-inventory, hg-groups: a region of another
+                        grid, by its gatekeeper and name (host:port:Region); the bot goes there and
+                        comes back home through it
   --hg-near REGION      hypergrid: that region's neighbour to the east, crossed into and back
-  --hg-partner NAME     hg-social: an account of the other grid (\"First Last\"), the same
+  --hg-partner NAME     hg-social, hg-inventory, hg-groups: an account of the other grid (\"First Last\"), the same
                         password as --user; it logs in to the --hg-region region
-  --hg-login-uri URI    hg-social: the other grid's login address
+  --hg-login-uri URI    hg-social, hg-inventory, hg-groups: the other grid's login address
   --partner-home REGION group-admin: the region the second avatar logs in to (default --home);
                         another region server's, to see a change reach a region it was not made on
   --no-neighbours       keep no circuits to neighbour regions (a viewer keeps them)
@@ -163,6 +164,15 @@ pub enum Scenario {
     /// local of that grid (`--hg-partner`) chats, IMs and befriends it; then IMs between the
     /// grids once the bot is home, the friendship in both logins' buddy lists, and its end.
     HgSocial,
+    /// A Hypergrid visitor's own inventory over UDP in the other grid's region (an object from
+    /// My Suitcase rezzed and worn, a notecard copied, moved and dropped into a box, a script
+    /// dropped), then inventory offers with a local of that grid (`--hg-partner`), both ways,
+    /// accepted and declined.
+    HgInventory,
+    /// Group notices across grids (Groups V2 with the Hypergrid connector): a group of the other
+    /// grid joined there, its notice listed, opened and taken there and at home (a proxy group
+    /// there); the bot's own group's notice listed, opened and taken in the other grid's region.
+    HgGroups,
 }
 
 impl Scenario {
@@ -202,6 +212,8 @@ impl Scenario {
             "ais" => vec![Scenario::Ais],
             "ais-hg" => vec![Scenario::AisHg],
             "hg-social" => vec![Scenario::HgSocial],
+            "hg-inventory" => vec![Scenario::HgInventory],
+            "hg-groups" => vec![Scenario::HgGroups],
             _ => return Err(format!("unknown scenario: {s}")),
         })
     }
@@ -347,16 +359,21 @@ impl Options {
         {
             return Err("--scenarios hypergrid, hg-content and ais-hg need --hg-region".into());
         }
-        if o.scenarios.contains(&Scenario::HgSocial) {
+        if o.scenarios.contains(&Scenario::HgSocial)
+            || o.scenarios.contains(&Scenario::HgInventory)
+            || o.scenarios.contains(&Scenario::HgGroups)
+        {
             if o.hg_region.is_none() || o.hg_partner.is_none() || o.hg_login_uri.is_none() {
                 return Err(
-                    "--scenarios hg-social needs --hg-region, --hg-partner and --hg-login-uri"
+                    "--scenarios hg-social, hg-inventory and hg-groups need --hg-region, --hg-partner and --hg-login-uri"
                         .into(),
                 );
             }
             // one partner account: several bots would befriend and unfriend it at once
             if o.bots > 1 {
-                return Err("--scenarios hg-social runs with one bot".into());
+                return Err(
+                    "--scenarios hg-social, hg-inventory and hg-groups run with one bot".into(),
+                );
             }
         }
         Ok(o)
