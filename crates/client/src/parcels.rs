@@ -316,6 +316,58 @@ pub struct RegionParcels {
     pub parcels: Vec<ParcelInfo>,
     /// The local id of each cell, `y * 64 + x`.
     pub map: Vec<i32>,
+    /// Every cell is known: false when the region stopped answering or the sweep's bound
+    /// ([`ParcelSweep`]) was reached first.
+    pub complete: bool,
+}
+
+/// The Second Life guard's bound on a sweep of the region's parcels: at most this many cell
+/// requests. Each answer carries its parcel's bitmap and so marks every cell of that parcel:
+/// the sweep needs about one request per parcel, and a region of 256 m holds at most 128
+/// parcels of 512 m² (the usual smallest mainland lot). Beyond that, what is known is kept.
+pub const SL_SWEEP_REQUESTS: usize = 128;
+/// … and this long between two of them: four a second, so a full sweep takes at most 32 s.
+pub const SL_SWEEP_SPACING: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How a sweep of the region's parcels (`Client::region_parcels`) is bounded: how many cell
+/// requests it may send (`None`: as many as it needs) and how long between two of them. One
+/// request is outstanding at a time in any case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParcelSweep {
+    pub max_requests: Option<usize>,
+    pub spacing: std::time::Duration,
+}
+
+impl ParcelSweep {
+    /// As fast as the region answers, every cell needed: OpenSim's.
+    pub const UNBOUNDED: ParcelSweep = ParcelSweep {
+        max_requests: None,
+        spacing: std::time::Duration::ZERO,
+    };
+
+    /// The bound on this grid: none on OpenSim; on Second Life, or a grid that may be, the
+    /// guard's.
+    pub fn for_grid(kind: crate::GridKind) -> ParcelSweep {
+        if kind.guarded() {
+            ParcelSweep {
+                max_requests: Some(SL_SWEEP_REQUESTS),
+                spacing: SL_SWEEP_SPACING,
+            }
+        } else {
+            ParcelSweep::UNBOUNDED
+        }
+    }
+
+    /// The stricter of two bounds, each part on its own.
+    pub fn stricter(self, other: ParcelSweep) -> ParcelSweep {
+        ParcelSweep {
+            max_requests: match (self.max_requests, other.max_requests) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
+            spacing: self.spacing.max(other.spacing),
+        }
+    }
 }
 
 /// A parcel of the land search (DirLandReply; LibreMetaverse's DirectoryParcel).
@@ -332,6 +384,33 @@ pub struct LandForSale {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parcel_sweep_is_bounded_on_second_life_only() {
+        use crate::GridKind;
+        assert_eq!(
+            ParcelSweep::for_grid(GridKind::OpenSim),
+            ParcelSweep::UNBOUNDED
+        );
+        for kind in [GridKind::SecondLife, GridKind::Unknown] {
+            let b = ParcelSweep::for_grid(kind);
+            assert_eq!(b.max_requests, Some(SL_SWEEP_REQUESTS));
+            assert_eq!(b.spacing, SL_SWEEP_SPACING);
+        }
+        // the caller's bound can make the guard's stricter, never looser
+        let sl = ParcelSweep::for_grid(GridKind::SecondLife);
+        assert_eq!(ParcelSweep::UNBOUNDED.stricter(sl), sl);
+        let tight = ParcelSweep {
+            max_requests: Some(10),
+            spacing: std::time::Duration::from_secs(1),
+        };
+        assert_eq!(tight.stricter(sl), tight);
+        let mixed = ParcelSweep {
+            max_requests: Some(500),
+            spacing: std::time::Duration::from_millis(50),
+        };
+        assert_eq!(mixed.stricter(sl), sl);
+    }
 
     #[test]
     fn parcel_properties_as_the_viewer_reads_them() {

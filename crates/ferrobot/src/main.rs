@@ -15,6 +15,7 @@ mod on_event;
 mod rabbit;
 mod rlv;
 mod services;
+mod sl_guard;
 mod smart_reply;
 mod store;
 
@@ -68,6 +69,8 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let (client, mut network) = Client::new(http.clone());
+    // the Second Life guard, decided before the login from the login address alone
+    client.set_grid(ferro_client::GridKind::from_login_uri(&cfg.login_uri));
     network.set_timeouts(cfg.timeouts);
     network.set_neighbours(cfg.neighbours);
     // Each service's subscription is made here, before its task runs and before the login: a
@@ -141,7 +144,10 @@ async fn main() -> std::process::ExitCode {
         client: client.clone(),
         history,
         dialogs: dialogs.clone(),
-        store: std::sync::Arc::new(store::Store::new(cfg.rate_limit)),
+        store: std::sync::Arc::new(store::Store::new(sl_guard::rate_limit(
+            client.grid(),
+            cfg.rate_limit,
+        ))),
         stop: stop_tx.clone(),
         homebound: homebound.clone(),
         allow_funds: cfg.allow_funds,
@@ -249,13 +255,14 @@ async fn main() -> std::process::ExitCode {
         (None, true) => log::warn!("HTTP API off: no shared secret (FERRO_SHARED_SECRET)"),
         (_, false) => log::info!("HTTP API off"),
     }
-    std::process::ExitCode::from(run(&cfg, &http, &mut network, stop_rx).await)
+    std::process::ExitCode::from(run(&cfg, &http, &client, &mut network, stop_rx).await)
 }
 
 /// Log in, run the session, and log in again when it ends, as the settings say.
 async fn run(
     cfg: &Config,
     http: &reqwest::Client,
+    client: &Client,
     network: &mut Network,
     mut stop: watch::Receiver<bool>,
 ) -> u8 {
@@ -266,6 +273,17 @@ async fn run(
         start: cfg.start.clone(),
     };
     let mut failures = 0u32;
+    // the guard's line, once: at the login, or when a session found the grid to be Second Life
+    let mut announced = false;
+    let announce = |announced: &mut bool| {
+        if !*announced
+            && let Some(line) = sl_guard::announce(client.grid(), cfg.relog_delay, cfg.rate_limit)
+        {
+            log::warn!("{line}");
+            *announced = true;
+        }
+    };
+    announce(&mut announced);
     loop {
         if *stop.borrow() {
             return 0;
@@ -289,7 +307,8 @@ async fn run(
                 if !cfg.relog {
                     return 1;
                 }
-                Duration::from_secs(cfg.relog_delay)
+                announce(&mut announced);
+                Duration::from_secs(sl_guard::relog_delay(client.grid(), cfg.relog_delay))
             }
             Err(e) if e.permanent() => {
                 log::error!("{e}");

@@ -8,6 +8,12 @@ use uuid::Uuid;
 pub struct State {
     /// In world: arrived in a region and not disconnected since.
     pub online: bool,
+    /// What kind of grid this is, for the Second Life guard (crate::grid): set from the login
+    /// address before the login, made stricter by what the grid says.
+    pub grid: crate::grid::GridKind,
+    /// The simulator's version, as the region said on arrival (AgentMovementComplete's
+    /// ChannelVersion).
+    pub simulator_version: String,
     pub agent_id: Uuid,
     /// "First Last"
     pub name: String,

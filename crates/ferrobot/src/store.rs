@@ -5,6 +5,7 @@
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// CommandHistoryLimit (DataStoreConfig).
@@ -35,9 +36,8 @@ struct Inner {
 pub struct Store {
     inner: Mutex<Inner>,
     pub started: Instant,
-    /// Commands that change things, per minute (0: no limit), and the burst allowed.
-    per_minute: u32,
-    burst: u32,
+    /// Commands that change things, per minute (0: no limit); the burst allowed is up to 20.
+    per_minute: AtomicU32,
 }
 
 impl Store {
@@ -48,9 +48,34 @@ impl Store {
                 ..Inner::default()
             }),
             started: Instant::now(),
-            per_minute,
-            burst: per_minute.min(20),
+            per_minute: AtomicU32::new(per_minute),
         }
+    }
+
+    /// The rate limit held to at most `per_minute` (the Second Life guard's floor): true when
+    /// that lowered it.
+    pub fn limit_to(&self, per_minute: u32) -> bool {
+        // a compare-and-swap loop: `fetch_update` is deprecated on newer toolchains
+        let mut now = self.per_minute.load(Ordering::Relaxed);
+        let was = loop {
+            if now != 0 && now <= per_minute {
+                return false;
+            }
+            match self.per_minute.compare_exchange_weak(
+                now,
+                per_minute,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(previous) => break previous,
+                Err(current) => now = current,
+            }
+        };
+        let burst = f64::from(per_minute.min(20));
+        let mut i = self.lock();
+        // from no limit, a full burst; from a looser one, no more than the new burst
+        i.tokens = if was == 0 { burst } else { i.tokens.min(burst) };
+        true
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -104,17 +129,19 @@ impl Store {
     /// Wait for the rate limit to let a command that changes things through; false when that
     /// would take longer than `patience`.
     pub async fn admit(&self, patience: Duration) -> bool {
-        if self.per_minute == 0 {
+        let per_minute = self.per_minute.load(Ordering::Relaxed);
+        if per_minute == 0 {
             return true;
         }
-        let rate = f64::from(self.per_minute) / 60.0;
+        let burst = per_minute.min(20);
+        let rate = f64::from(per_minute) / 60.0;
         let wait = {
             let mut i = self.lock();
             let now = Instant::now();
             let elapsed = i
                 .counted
                 .map_or(0.0, |t| now.duration_since(t).as_secs_f64());
-            i.tokens = (i.tokens + elapsed * rate).min(f64::from(self.burst.max(1)));
+            i.tokens = (i.tokens + elapsed * rate).min(f64::from(burst.max(1)));
             i.counted = Some(now);
             // take the token now, even if it is not there yet: the next one waits longer
             i.tokens -= 1.0;
@@ -173,5 +200,21 @@ mod tests {
             "a token a second"
         );
         assert!(Store::new(0).admit(Duration::ZERO).await, "no limit");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_limit_can_be_lowered_not_raised() {
+        let s = Store::new(0);
+        assert!(s.limit_to(60), "no limit lowered");
+        for _ in 0..20 {
+            assert!(s.admit(Duration::ZERO).await, "the burst");
+        }
+        assert!(!s.admit(Duration::ZERO).await, "now limited");
+        assert!(!s.limit_to(60), "already there");
+        assert!(!s.limit_to(120), "never raised");
+        let s = Store::new(1000);
+        assert!(s.limit_to(60));
+        let s = Store::new(10);
+        assert!(!s.limit_to(60), "stricter kept");
     }
 }

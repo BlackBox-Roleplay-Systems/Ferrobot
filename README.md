@@ -15,7 +15,7 @@ All settings come from environment variables.
 | `FERRO_LOGIN_URI` | Second Life | Another grid's login address (`secondlife`: Second Life) |
 | `FERRO_START` | `last` | `last`, `home`, or `Region Name/x/y/z` |
 | `FERRO_RELOG` | `true` | Log in again after the connection is lost |
-| `FERRO_RELOG_DELAY` | `60` | Seconds to wait before logging in again |
+| `FERRO_RELOG_DELAY` | `60` | Seconds to wait before logging in again (at least 10 on Second Life) |
 | `FERRO_REGION_TIMEOUT` | `100` | Seconds without a packet from the region before the connection counts as lost, as the viewer. For tests: keep the default on a grid |
 | `FERRO_EVENT_QUEUE_ERRORS` | `15` | Quick event queue failures in a row (1 s + 3 s more after each) before the queue counts as lost and the bot logs in again, as the viewer. For tests: keep the default on a grid |
 | `FERRO_NEIGHBOURS` | `false` | Keep circuits to the neighbour regions, as a viewer does: a crossing then moves in over the circuit already open, and the regions see the bot's child agents. For tests of crossings; a bot needs none |
@@ -56,7 +56,7 @@ All settings come from environment variables.
 | `FERRO_HOME_AFTER` | `1` | Minutes away before it goes home |
 | `FERRO_HOME_SEEK` | `true` | At home, go to the spot given |
 | `FERRO_HOME_SIT` | (none) | At home, sit on this object (its key); a Stand command stops it until the next login |
-| `FERRO_RATE_LIMIT` | `60` | Commands that change things in world (invites, ejects, chat…) per minute, bursts of 20; they wait their turn, up to a minute. `0`: no limit |
+| `FERRO_RATE_LIMIT` | `60` | Commands that change things in world (invites, ejects, chat…) per minute, bursts of 20; they wait their turn, up to a minute. `0`: no limit (on Second Life, at most 60 a minute: `0` and higher values become 60) |
 | `FERRO_RELAY_1`, `FERRO_RELAY_2`… | (none) | Relays, in SecondBot's short form: `sType::localchat{}sFilter::avatar{}tType::webhook{}tConfig::https://…` |
 | `FERRO_DISCORD` | `false` | Discord: the bot on a Discord server (see "Discord" below) |
 | `FERRO_DISCORD_SERVER`, `FERRO_DISCORD_TOKEN` | (none) | The Discord server's ID, the Discord bot's token (a secret, never logged) |
@@ -510,6 +510,23 @@ grid answers with a failure ("No reply from the grid [Retry later]") rather than
 page. The signature carries the time: the host's clock must be right (NTP), as with SecondBot.
 
 In Second Life, mark the account as a **scripted agent** (account settings on secondlife.com), as the grid's rules ask of bots.
+
+### The Second Life guard
+
+Ferrobot tells Second Life from OpenSim by the login address (hosts under lindenlab.com,
+secondlife.com and secondlife.io, and anything that looks like them or does not parse, count as
+Second Life), then by what the grid says (the seed capability's host, the simulator's version).
+No setting turns the guard off. The log says once, at the login, that it is on and what it
+changes. On Second Life:
+
+| Feature | On Second Life | Why |
+|---|---|---|
+| `FERRO_REGION_TIMEOUT`, `FERRO_EVENT_QUEUE_ERRORS` | off: the viewer's timeouts | test settings; a bot relogging faster than a viewer |
+| `FERRO_RELOG_DELAY` | at least 10 s (`0` included) | no kick-and-back-at-once loops |
+| `FERRO_RATE_LIMIT` | at most 60 a minute, bursts of 20 (`0` included) | the bot's shipped default, as a ceiling |
+| `UpdateListOfParcels` | at most 128 cell requests, 250 ms apart (32 s at most); what is known is kept | one request per parcel is needed, and a region holds at most 128 lots of 512 m² |
+| ferro-probe (test platform, grid survey) | refused before any traffic | a test and load tool for OpenSim |
+| Every command, the relays, masters, inventory, movement, ChatGPT, group commands | on | Ferrobot's features are meant for Second Life; group commands stay under the rate limit |
 
 `ferrobot healthcheck` (the image's Docker `HEALTHCHECK`) exits with 0 while the bot is online, or
 offline for less than 10 minutes (a relog), and with 1 otherwise.

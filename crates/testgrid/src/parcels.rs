@@ -39,8 +39,9 @@ fn bitmap(local_id: i32) -> Vec<u8> {
     b
 }
 
-/// The Outskirts' ParcelProperties: the whole region but the Plaza.
-pub fn outskirts(sequence: i32, owner: Uuid) -> Llsd {
+/// The Outskirts' ParcelProperties: the whole region but the Plaza; without its bitmap when
+/// `with_bitmap` is false.
+pub fn outskirts(sequence: i32, owner: Uuid, with_bitmap: bool) -> Llsd {
     let mut d = Map::new();
     let mut put = |k: &str, v: Llsd| {
         d.insert(k.into(), v);
@@ -58,7 +59,14 @@ pub fn outskirts(sequence: i32, owner: Uuid) -> Llsd {
     put("TotalPrims", 40.into());
     put("SnapshotID", Uuid::from_u128(0x5a95_0008).into());
     put("ParcelFlags", u32_llsd(0));
-    put("Bitmap", Llsd::Binary(bitmap(OUTSKIRTS_LOCAL_ID)));
+    put(
+        "Bitmap",
+        Llsd::Binary(if with_bitmap {
+            bitmap(OUTSKIRTS_LOCAL_ID)
+        } else {
+            Vec::new()
+        }),
+    );
     let mut body = Map::new();
     body.insert("ParcelData".into(), Llsd::Array(vec![Llsd::Map(d)]));
     Llsd::Map(body)

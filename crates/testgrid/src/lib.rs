@@ -77,6 +77,12 @@ pub struct GridConfig {
     /// What uploading a sound costs, in the login reply's `account_level_benefits` (Second
     /// Life's); `None`: no benefits in the reply, as OpenSim's.
     pub sound_upload_cost: Option<i32>,
+    /// The simulator's version, in AgentMovementComplete's ChannelVersion: "Second Life Server
+    /// …" makes the grid look like Second Life to the client's guard.
+    pub simulator_version: String,
+    /// The Outskirts' ParcelProperties carry its bitmap (true): false, they carry none, so that
+    /// a sweep of the region's parcels must ask cell by cell.
+    pub parcel_bitmaps: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +159,8 @@ impl Default for GridConfig {
             member_data_cap: true,
             agent_profile_cap: false,
             sound_upload_cost: Some(10),
+            simulator_version: "Ferrobot Test Grid 1.0".into(),
+            parcel_bitmaps: true,
         }
     }
 }

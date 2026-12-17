@@ -190,7 +190,19 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 /// The rate limit, for what changes things in world without being a command (a notecard from
 /// RabbitMQ): whether it may go now.
 pub async fn admit(ctx: &Ctx) -> bool {
+    guard_rate_limit(ctx);
     ctx.store.admit(PATIENCE).await
+}
+
+/// On a grid the guard covers, the rate limit held to its floor: the grid may have been found to
+/// be Second Life only after the login (its seed's host, its simulator's version).
+fn guard_rate_limit(ctx: &Ctx) {
+    if ctx.client.grid().guarded() && ctx.store.limit_to(crate::sl_guard::RATE_LIMIT_FLOOR) {
+        log::warn!(
+            "Second Life guard: FERRO_RATE_LIMIT lowered to {} a minute",
+            crate::sl_guard::RATE_LIMIT_FLOOR
+        );
+    }
 }
 
 /// The commands, with their number of arguments (SecondBot checks the count first).
@@ -517,7 +529,11 @@ async fn builtin(ctx: &Ctx, caller: Caller, name: &str, args: &[String]) -> (boo
     } else {
         args
     };
-    if CHANGING.contains(&command) && !ctx.store.admit(PATIENCE).await {
+    if let Some(why) = crate::sl_guard::command_off(client.grid(), command) {
+        log::warn!("{command}: {why}");
+        return (true, reply::failure(command, &why, shown));
+    }
+    if CHANGING.contains(&command) && !admit(ctx).await {
         log::warn!("{command}: too many commands, refused");
         let answer = reply::failure(command, "Too many commands [Retry later]", shown);
         return (true, answer);

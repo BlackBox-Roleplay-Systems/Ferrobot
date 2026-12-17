@@ -521,6 +521,30 @@ mod tests {
         assert!(!may_follow("https://grid.example/", "ftp://grid.example/"));
     }
 
+    /// A login to an OpenSim grid is never sent on to Second Life, by a redirect or an
+    /// "indeterminate" answer: the guard decided from the login address stays true.
+    #[test]
+    fn an_opensim_login_is_never_sent_on_to_second_life() {
+        use crate::grid::GridKind;
+        let from = "http://127.0.0.1:9000/";
+        assert_eq!(GridKind::from_login_uri(from), GridKind::OpenSim);
+        for to in [
+            SL_MAIN_GRID,
+            "https://login.aditi.lindenlab.com/cgi-bin/login.cgi",
+            "https://id.secondlife.com/",
+            "http://127.0.0.1.secondlife.io:9000/",
+        ] {
+            assert!(!may_follow(from, to), "{to}");
+            assert_eq!(GridKind::from_login_uri(to), GridKind::SecondLife, "{to}");
+        }
+        // from one Linden login server to another: Second Life all along
+        assert!(may_follow(
+            SL_MAIN_GRID,
+            "https://login2.agni.lindenlab.com/cgi-bin/login.cgi"
+        ));
+        assert!(GridKind::from_login_uri(SL_MAIN_GRID).guarded());
+    }
+
     #[test]
     fn device_ids_are_steady_per_account() {
         assert_eq!(device_id("mac", "Some Bot"), device_id("mac", " some bot "));

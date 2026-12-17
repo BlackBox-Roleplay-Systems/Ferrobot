@@ -2,7 +2,7 @@
 #![cfg(feature = "faults")]
 
 use ferro_client::login::{self, LoginRequest, StartLocation};
-use ferro_client::{Client, End, Event};
+use ferro_client::{Client, End, Event, GridKind};
 use ferro_testgrid::{GridConfig, Seen, TestGrid};
 use glam::Vec3;
 use std::time::Duration;
@@ -18,14 +18,26 @@ async fn connect(
     watch::Sender<bool>,
     tokio::task::JoinHandle<End>,
 ) {
-    let grid = TestGrid::start(GridConfig::default())
-        .await
-        .expect("the test grid starts");
+    connect_to(GridConfig::default(), neighbours).await
+}
+
+async fn connect_to(
+    cfg: GridConfig,
+    neighbours: bool,
+) -> (
+    TestGrid,
+    Client,
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<End>,
+) {
+    let grid = TestGrid::start(cfg).await.expect("the test grid starts");
     let http = reqwest::Client::builder()
         .redirect(login::redirect_policy())
         .build()
         .expect("http client");
     let (client, mut network) = Client::new(http.clone());
+    // the test grid is on localhost: an OpenSim grid for the guard, where faults may be put in
+    client.set_grid(GridKind::from_login_uri(&grid.login_uri()));
     network.set_neighbours(neighbours);
     let mut events = client.subscribe();
     let req = LoginRequest {
@@ -156,4 +168,47 @@ async fn an_access_list_change_can_claim_another_agent() {
     assert!(grid.wait_for(WAIT, from(me)).await);
     stop.send(true).expect("stop");
     let _ = tokio::time::timeout(WAIT, session).await;
+}
+
+/// On a grid that says it is Second Life (its simulator's version), the guard turns faults off:
+/// the crossing asked to be lost goes through, and the drop is still pending.
+#[tokio::test]
+async fn no_fault_is_put_in_on_second_life() {
+    let cfg = GridConfig {
+        simulator_version: "Second Life Server 2026.11.20.123456".into(),
+        ..GridConfig::default()
+    };
+    let (grid, client, stop, session) = connect_to(cfg, false).await;
+    assert_eq!(client.grid(), GridKind::SecondLife);
+    assert!(
+        client
+            .state()
+            .simulator_version
+            .starts_with("Second Life Server")
+    );
+    let mut events = client.subscribe();
+    client.faults().drop_events("CrossedRegion", 1);
+    grid.cross(Vec3::new(3.0, 128.0, 25.0));
+    assert_eq!(
+        arrival(&mut events, WAIT).await.as_deref(),
+        Some("Second Region"),
+        "the crossing went through"
+    );
+    assert_eq!(client.faults().pending(), vec![("CrossedRegion".into(), 1)]);
+    // the login address said OpenSim; what the grid said later is kept
+    client.set_grid(GridKind::OpenSim);
+    assert_eq!(client.grid(), GridKind::SecondLife);
+    stop.send(true).expect("stop");
+    let _ = tokio::time::timeout(WAIT, session).await;
+}
+
+/// A client never told the grid's kind is guarded: no fault is put in.
+#[tokio::test]
+async fn a_client_not_told_the_grid_puts_in_no_fault() {
+    let http = reqwest::Client::new();
+    let (client, _network) = Client::new(http);
+    assert_eq!(client.grid(), GridKind::Unknown);
+    assert!(client.grid().guarded());
+    client.set_grid(GridKind::OpenSim);
+    assert!(!client.grid().guarded());
 }
