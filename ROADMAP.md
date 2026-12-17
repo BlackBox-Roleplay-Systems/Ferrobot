@@ -151,6 +151,7 @@ has it.
 | Phase 4 | Keep SecondBot's API forever, or add a cleaner JSON API next to it |
 | Phase 5 | Which relays matter (Discord, webhooks, RabbitMQ, e-mail) |
 | Phase 7 | Which of SecondBot's ~200 commands are worth porting |
+| Test platform | Grid survey tier 2 (functional checks on someone else's grid): only with the owner's written permission and a region they name; how that permission is recorded |
 
 ## Risks
 

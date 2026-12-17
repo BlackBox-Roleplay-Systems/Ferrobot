@@ -1,0 +1,84 @@
+{
+  "updated": "2026-12-10",
+  "note": "Known server platforms, their releases and what each brought, for the grid survey's 'behind' verdicts. Public release notes only. Check 'updated' before trusting a verdict: data older than a few months misses newer releases.",
+  "sources": [
+    "OpenSim-NGC Tranquillity: Docs/RELEASE_NOTES_1.0.md, _1.1.md, _1.2.md and git tags (tranquillity-0.9.3.*, v1.0, v1.0.49, v1.1, v1.1.2, v1.1.3) at commit 84f37a0ee7 (release/v1.2, 2026-12-10)",
+    "OpenSimulator core: git tags and OpenSim/Framework/VersionInfo.cs history of the reference checkout at 1f4a6dd1d3 (2024-11-08, 0.9.3.0 Release)",
+    "Feature columns: whether the capability's name appears in the source at each tag (git grep), not run"
+  ],
+  "features": {
+    "getmesh2": "Mesh fetch over HTTP (GetMesh2 capability)",
+    "viewerasset": "Asset fetch over HTTP (ViewerAsset capability)",
+    "animesh": "Animated objects (animesh)",
+    "bom": "Bakes on Mesh",
+    "eep": "Environment Enhancement Project (ExtEnvironment capability)",
+    "pbr": "PBR / glTF materials (ModifyMaterialParams capability)",
+    "ais": "AIS v3 inventory (InventoryAPIv3 / LibraryAPIv3 capabilities)",
+    "ssb": "Server-side appearance baking (UpdateAvatarAppearance capability)"
+  },
+  "platforms": [
+    {
+      "id": "tranquillity",
+      "name": "OpenSim-NGC Tranquillity",
+      "match": ["Tranquillity"],
+      "releases": [
+        {"version": "0.9.3.9254", "date": "2025-05-03", "features": ["getmesh2", "viewerasset", "animesh", "bom", "eep", "pbr"], "brings": []},
+        {"version": "0.9.3.9333", "date": "2025-07-28", "features": [], "brings": ["Fixes on the 0.9.3 line"]},
+        {"version": "0.9.3.9441", "date": "2025-12-16", "features": [], "brings": ["Fixes on the 0.9.3 line"]},
+        {"version": "1.0", "date": "2026-08-31", "features": [], "brings": [
+          "Hosted-service startup on the .NET Generic Host",
+          "SkiaSharp and CoreJ2K imaging (System.Drawing and OpenJPEG removed)",
+          "Plugin architecture (DotNetCorePlugins; Mono.Addins no longer supported)",
+          "Experimental WebRTC voice module, STUN servers advertised in SimulatorFeatures",
+          "New script functions: llSetRenderMaterial, osPerlinNoise2D, osTriggerSoundAtPos; 2025 constants",
+          "Stability fixes"
+        ]},
+        {"version": "1.0.49", "date": "2026-09-07", "features": [], "brings": ["Fixes on the 1.0 line"]},
+        {"version": "1.1", "date": "2026-10-29", "features": ["ais", "ssb"], "opt_in": {"ais": "[AIS] Enabled = true", "ssb": "[Appearance] ServerSideBaking = true"}, "brings": [
+          ".NET 10",
+          "Phlox and SLua scripting engines (YEngine still available)",
+          "Experiences: consent, permissions, persistence and viewer support",
+          "AIS v3 inventory for current viewers (opt-in)",
+          "Server-side appearance baking for current viewers (opt-in)",
+          "Trusted Hypergrid: signed gatekeeper calls and a grid trust registry (opt-in)",
+          "Logging on Microsoft.Extensions.Logging with Serilog rolling files",
+          "Physics, meshing, region crossing, inventory and database fixes"
+        ]},
+        {"version": "1.1.2", "date": "2026-11-16", "features": [], "brings": ["Fixes on the 1.1 line"]},
+        {"version": "1.1.3", "date": "2026-11-19", "features": [], "brings": ["Fixes on the 1.1 line"]},
+        {"version": "1.2", "date": "2026-12-08", "candidate": true, "features": [], "brings": [
+          "Jolt as an optional region physics engine, with vehicles",
+          "Groups V2 rebuilt: group bans, SQLite store, cross-region change notifications",
+          "WebRTC voice: avatar calls, group calls, conferences, moderation",
+          "ZephyrWind and optional region wind volumes",
+          "Teleport, region crossing, land editing and persistence fixes",
+          "Richer Warp3D map tiles; per-network viewer addresses ([ViewerAddress])",
+          "AIS and server-side baking fixes, including bakes for Hypergrid visitors"
+        ]}
+      ]
+    },
+    {
+      "id": "opensim",
+      "name": "OpenSimulator",
+      "match": ["OpenSimulator", "OpenSim "],
+      "releases": [
+        {"version": "0.9.0.1", "date": "2018-05-04", "features": [], "brings": []},
+        {"version": "0.9.1.1", "date": "2019-10-28", "features": ["getmesh2", "viewerasset", "animesh", "bom"], "brings": [
+          "Animated objects (animesh)",
+          "Mesh and asset fetch over HTTP (GetMesh2, ViewerAsset)",
+          "Bakes on Mesh"
+        ]},
+        {"version": "0.9.2.0", "date": "2021", "features": ["eep"], "brings": [
+          "Environment Enhancement Project (EEP) skies and water"
+        ]},
+        {"version": "0.9.2.2", "date": "2022-03-01", "features": [], "brings": ["Fixes on the 0.9.2 line"]},
+        {"version": "0.9.3.0", "date": "2024-11-08", "features": ["pbr"], "brings": [
+          ".NET 8 runtime",
+          "PBR (glTF) materials and overrides",
+          "Storage for PBR terrain; mirrors feature flag"
+        ]}
+      ]
+    }
+  ],
+  "unlisted": ["Halcyon", "WhiteCore", "Aurora-Sim", "InWorldz", "Arriba"]
+}
