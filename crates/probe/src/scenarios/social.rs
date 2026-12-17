@@ -16,12 +16,12 @@ use uuid::Uuid;
 /// How long a message, an offer or its answer may take to arrive.
 const MESSAGE_WAIT: Duration = Duration::from_secs(15);
 /// IM_BUSY_AUTO_RESPONSE: OpenSim answers an IM it could not deliver with it.
-const BUSY_AUTO_RESPONSE: u8 = 20;
+pub(super) const BUSY_AUTO_RESPONSE: u8 = 20;
 /// LLAssetType::AT_NOTECARD.
 const AT_NOTECARD: u8 = 7;
 
 /// The next event `pick` takes, within `wait`.
-async fn next<T>(
+pub(super) async fn next<T>(
     events: &mut Receiver<Event>,
     wait: Duration,
     pick: impl Fn(&Event) -> Option<T>,
@@ -45,7 +45,11 @@ async fn next<T>(
 }
 
 /// An IM of this dialog from `from`.
-fn im_from(e: &Event, from: Uuid, dialog: u8) -> Option<ferro_client::events::InstantMessage> {
+pub(super) fn im_from(
+    e: &Event,
+    from: Uuid,
+    dialog: u8,
+) -> Option<ferro_client::events::InstantMessage> {
     match e {
         Event::InstantMessage(im) if im.from_agent_id == from && im.dialog == dialog => {
             Some(im.clone())
@@ -63,7 +67,7 @@ fn offered_item(bucket: &[u8]) -> Option<(u8, Uuid)> {
 }
 
 /// A short tag for this run's messages.
-fn tag(round: u32) -> String {
+pub(super) fn tag(round: u32) -> String {
     format!("{round}-{:04x}", (Uuid::new_v4().as_u128() & 0xffff) as u16)
 }
 

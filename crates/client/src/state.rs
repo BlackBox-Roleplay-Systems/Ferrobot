@@ -28,6 +28,9 @@ pub struct State {
     pub groups: Vec<Group>,
     /// The inventory's root folder (the login's inventory-root).
     pub inventory_root: Uuid,
+    /// The library's root folder and its owner (the login's inventory-lib-root and -owner).
+    pub library_root: Uuid,
+    pub library_owner: Uuid,
     /// Where viewers fetch avatars' server-side bakes (the login's `agent_appearance_service`).
     pub agent_appearance_service: Option<String>,
     /// What uploading a sound costs, when the login said.

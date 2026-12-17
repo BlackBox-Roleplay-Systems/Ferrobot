@@ -63,6 +63,10 @@ pub struct LoginResponse {
     #[allow(dead_code)]
     pub secure_session_id: Uuid,
     pub inventory_root: Uuid,
+    /// The library's root folder and its owner (`inventory-lib-root`, `inventory-lib-owner`);
+    /// nil when the grid gives none.
+    pub library_root: Uuid,
+    pub library_owner: Uuid,
     /// What uploading a sound costs, when the grid says (Second Life's
     /// `account_level_benefits`, as Aurora's Prices::from_login reads them).
     pub sound_upload_cost: Option<i32>,
@@ -282,6 +286,9 @@ impl Default for LoginOptions {
             version: version(),
             options: [
                 "inventory-root",
+                // the library's root and owner, as the viewer asks for them (LLStartUp): AIS fetches it
+                "inventory-lib-root",
+                "inventory-lib-owner",
                 "buddy-list",
                 "display_names",
                 "adult_compliant",
@@ -361,6 +368,8 @@ fn parse_success(v: &Llsd) -> Result<LoginResponse, LoginError> {
         seed_capability: v["seed_capability"].as_str().to_owned(),
         message: v["message"].as_str().to_owned(),
         inventory_root: v["inventory-root"][0]["folder_id"].as_uuid(),
+        library_root: v["inventory-lib-root"][0]["folder_id"].as_uuid(),
+        library_owner: v["inventory-lib-owner"][0]["agent_id"].as_uuid(),
         sound_upload_cost: match &v["account_level_benefits"]["sound_upload_cost"] {
             Llsd::Integer(n) if *n >= 0 => Some(*n),
             _ => None,

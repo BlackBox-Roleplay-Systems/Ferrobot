@@ -583,6 +583,17 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   of a name dropped, as a network that loses them; tested on the test grid
 - 🟡 `unreachable`: the teleport fails and the bot stays where it was, online (the client goes back
   to the region left, see Regions)
+- 🟡 `ais`: AIS v3 driven as the viewer drives it (`ferro_client::ais`: the AISAPI requests, the
+  viewer's model as AISUpdate keeps it, its background fetch, thumbnail uploads) through
+  Tranquillity's AIS checklist (checks 1 to 20; 18, the IAR round trip, skipped), its limits and
+  tid retries, after a relog and a region restart; the test grid has a small AIS (fetch, create,
+  PATCH, DELETE, purge, tid receipts). Run on Tranquillity 1.2 RC (84f37a0ee7, 2026-12-10, three
+  runs alike): the region drops the query string of every AIS request (no tid, depth or children),
+  so the viewer's background fetch never versions the folders and tid retries apply twice, and the
+  thumbnail upload cap answers 404 to its first POST; the other checks pass, and again after a
+  relog and a region restart
+- ⬜ `ais` on the test grid: the slam, COPY from the library, FetchCOF, links and orphans are not
+  served by its AIS yet
 - 🟡 `restart` (OpenSim's RemoteAdmin, `--remote-admin-password-file`): the neighbour's circuit
   closes and opens again; the home region's notice, the end of the session ("The simulator is going
   down."), a new login once it is back. Run on four NGC regions (2026-11-18)
@@ -623,6 +634,11 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   a notecard written there read back. Run on two Tranquillity Hypergrid standalones on one host on
   21 November 2026: both fail with `OutboundPermission` at Tranquillity's default (false; the items
   reach the home inventory, their assets stay on the other grid), both pass with it set to true
+- 🟡 `hg-social` (`--hg-region`, `--hg-partner`, `--hg-login-uri`): a Hypergrid visitor's chat, IMs
+  and friendship with a resident of the other grid, IMs between the grids once home, the friendship
+  in both grids' buddy lists and online status, its end. Run on two Tranquillity Hypergrid
+  standalones on PostgreSQL on 10 December 2026: all right but the end, which reaches only the
+  side that ended it (HGFriendsModule.Delete reads the friend's last name as its grid's address)
 - 🟡 `kick`: the region console's `kick user`, plain and with `--force`, through RemoteAdmin's
   `admin_console_command`; the agent must be in the home region and the neighbour first, then the
   bot must be told the operator's message, both regions must let the agent go

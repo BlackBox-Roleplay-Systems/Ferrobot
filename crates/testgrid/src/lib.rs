@@ -13,6 +13,7 @@
 //! closed circuit, a region gone silent, a failing event queue. Each feature that talks to a
 //! region adds what it needs here (ROADMAP phase 1).
 
+mod ais;
 mod caps;
 pub mod discord;
 mod groups;
@@ -97,6 +98,8 @@ pub struct GridConfig {
     pub region_protocols: Option<u64>,
     /// The region answers RequestRegionInfo with RegionInfo.
     pub region_info: bool,
+    /// Whether the seed grants `InventoryAPIv3` (AIS v3, [`ais`]); off, as on a grid without it.
+    pub ais: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +203,7 @@ impl Default for GridConfig {
             extra_caps: Vec::new(),
             region_protocols: None,
             region_info: false,
+            ais: false,
         }
     }
 }
@@ -669,6 +673,8 @@ struct State {
     ban_reply: BanReply,
     /// The bot's inventory.
     inventory: inventory::Inventory,
+    /// What AIS keeps besides it: versions, metadata, receipts.
+    ais: ais::AisState,
     /// The bot's L$.
     balance: i32,
     /// Files on the grid's web server (`/files/<name>`), for the commands that download one.
@@ -947,6 +953,7 @@ impl TestGrid {
                 active_group,
                 bans: HashMap::new(),
                 inventory: inventory::Inventory::default(),
+                ais: ais::AisState::default(),
                 balance: 500,
                 files: HashMap::new(),
                 asset_uploads: HashMap::new(),

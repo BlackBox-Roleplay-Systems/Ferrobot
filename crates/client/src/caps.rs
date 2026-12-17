@@ -22,6 +22,10 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "GetDisplayNames",
     "GroupAPIv1",
     "GroupMemberData",
+    // AIS v3, as LLViewerRegion asks for them (AISAPI::getCapNames)
+    "InventoryAPIv3",
+    "InventoryThumbnailUpload",
+    "LibraryAPIv3",
     "NewFileAgentInventory",
     "ParcelPropertiesUpdate",
     "ReadOfflineMsgs",

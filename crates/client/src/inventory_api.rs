@@ -215,6 +215,15 @@ impl Client {
             .ok_or_else(|| ClientError::Refused("not a notecard".into()))
     }
 
+    /// An item's asset, downloaded as the viewer downloads a protected asset (TransferRequest
+    /// with the item, the region checking the bot may read it): a wearable, a notecard.
+    pub async fn item_asset_data(&self, item: &InvItem) -> Result<Vec<u8>, ClientError> {
+        let item = item.clone();
+        self.inventory_ask(|reply| InventoryRequest::ReadAsset { item, reply })
+            .await?
+            .map_err(ClientError::Refused)
+    }
+
     /// Give an item by its key, name and asset type, without looking it up (SecondBot's
     /// SendItemDirect).
     pub async fn give_item_as(
@@ -504,6 +513,25 @@ impl Client {
             reply,
         })
         .await
+    }
+
+    /// An asset uploaded over UDP under a new transaction (AssetUploadRequest), as the viewer
+    /// saves an edited wearable before it updates the item with the transaction (`hash_id`).
+    /// Answers the transaction.
+    pub async fn upload_asset_udp(
+        &self,
+        asset_type: i8,
+        data: Vec<u8>,
+    ) -> Result<Uuid, ClientError> {
+        self.ask_within(UPLOAD_TIMEOUT, |reply| {
+            Request::Inventory(InventoryRequest::UploadUdp {
+                asset_type,
+                data,
+                reply,
+            })
+        })
+        .await?
+        .map_err(ClientError::Refused)
     }
 
     /// Create a notecard and give it (LibreMetaverse's SendNotecard, SecondBot's
