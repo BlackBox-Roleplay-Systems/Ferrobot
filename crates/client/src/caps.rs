@@ -41,8 +41,42 @@ pub enum CapsError {
     Http(String),
     #[error("status {0}")]
     Status(u16),
-    #[error("malformed LLSD")]
-    Malformed,
+    /// What came, described by [`unreadable`].
+    #[error("malformed LLSD ({0})")]
+    Malformed(String),
+}
+
+/// A reply that is not LLSD, described for the log: its length, why it was refused, and its two
+/// ends, with every URL cut to its scheme (capabilities are secrets of the session).
+pub fn unreadable(bytes: &[u8], why: &dyn std::fmt::Display) -> String {
+    const HEAD: usize = 160;
+    const TAIL: usize = 80;
+    let show = |b: &[u8]| {
+        let t = String::from_utf8_lossy(b);
+        let mut out = String::with_capacity(t.len());
+        let mut rest: &str = &t;
+        while let Some(i) = rest.find("http") {
+            out.push_str(&rest[..i]);
+            out.push_str("http…");
+            rest = &rest[i..];
+            let end = rest
+                .find(|c: char| c == '<' || c == '"' || c.is_whitespace())
+                .unwrap_or(rest.len());
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out.escape_debug().to_string()
+    };
+    if bytes.len() <= HEAD + TAIL {
+        format!("{} bytes, {why}: \"{}\"", bytes.len(), show(bytes))
+    } else {
+        format!(
+            "{} bytes, {why}: \"{}\" … \"{}\"",
+            bytes.len(),
+            show(&bytes[..HEAD]),
+            show(&bytes[bytes.len() - TAIL..])
+        )
+    }
 }
 
 pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result<Llsd, CapsError> {
@@ -62,7 +96,7 @@ pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result
         .bytes()
         .await
         .map_err(|e| CapsError::Http(e.without_url().to_string()))?;
-    from_xml(&bytes).map_err(|_| CapsError::Malformed)
+    from_xml(&bytes).map_err(|e| CapsError::Malformed(unreadable(&bytes, &e)))
 }
 
 /// A POST whose answer is kept as it came: the status and the body, unparsed, for a caller that
@@ -122,7 +156,7 @@ pub async fn get_llsd(http: &reqwest::Client, url: &str) -> Result<Llsd, CapsErr
         .bytes()
         .await
         .map_err(|e| CapsError::Http(e.without_url().to_string()))?;
-    from_xml(&bytes).map_err(|_| CapsError::Malformed)
+    from_xml(&bytes).map_err(|e| CapsError::Malformed(unreadable(&bytes, &e)))
 }
 
 /// Ask the seed for the capabilities, a few times (the region may not be ready at once).
@@ -148,7 +182,7 @@ pub async fn resolve_seed(
                         .filter(|(_, url)| !url.is_empty())
                         .collect());
                 }
-                None => last_err = CapsError::Malformed,
+                None => last_err = CapsError::Malformed("the reply is not a map".into()),
             },
             Err(e) => last_err = e,
         }
@@ -263,7 +297,10 @@ pub async fn event_queue_loop(
                                 }
                             }
                             Ok(_) => log::warn!("event queue: reply without an id"),
-                            Err(_) => log::warn!("event queue: malformed LLSD"),
+                            Err(e) => log::warn!(
+                                "event queue: malformed LLSD ({}), its events are lost",
+                                unreadable(&bytes, &e)
+                            ),
                         }
                         (PollEnd::Reply, String::new())
                     }
@@ -315,6 +352,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_unreadable_reply_is_described_without_its_urls() {
+        let body = b"<llsd><map><key>SeedCapability</key><string>http://127.0.0.1:9500/CAPS/secret0000/</string><key>id</key><int";
+        let d = unreadable(body, &"xml: unexpected end");
+        assert!(
+            d.starts_with(&format!("{} bytes, xml: unexpected end: ", body.len())),
+            "{d}"
+        );
+        assert!(d.contains("<string>http…</string>"), "{d}");
+        assert!(!d.contains("secret"), "{d}");
+        assert!(d.ends_with("<int\""), "{d}");
+    }
+
+    #[test]
+    fn a_long_unreadable_reply_shows_its_two_ends() {
+        let mut body = b"HTTP/1.1 200 OK".to_vec();
+        body.extend(std::iter::repeat_n(b'x', 1000));
+        body.extend(b"</llsd>\0");
+        let d = unreadable(&body, &"xml: junk after the document");
+        assert!(d.contains("\"HTTP/1.1 200 OKxxx"), "{d}");
+        assert!(d.contains(" … "), "{d}");
+        assert!(d.ends_with("</llsd>\\0\""), "{d}");
+        assert!(d.len() < 400, "{d}");
+    }
 
     const HELD: Duration = Duration::from_secs(30);
     const FAST: Duration = Duration::from_millis(200);

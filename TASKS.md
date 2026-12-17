@@ -576,6 +576,9 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   Login Response": `UserAccountService.MakeUserAccount`, KeyNotFoundException 'Created', SQLite
   standalone); LogoutReply often lost (queued in the Task throttle, then the agent closed:
   `LLUDPClient.Shutdown` clears the queues)
+- 🟡 Each bot its own landing spot (`spread.rs`; `--same-spot` for the old behaviour): with 16–32
+  bots on one spot they pushed each other metres aside, and ~95% of the failures of a soak were
+  "DRIFTED" (2026-12-09, Tranquillity 1.2 candidate)
 - 🟡 `land` (an account that owns the land): a 16 m square divided off, another at the region's
   east edge, both joined back; the overlay's property lines; the owner's ban list in and out;
   the ground raised, lowered and reverted, judged by the region's own LayerData patches. Run on

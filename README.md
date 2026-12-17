@@ -607,6 +607,9 @@ cargo run -p ferro-probe -- --login-uri http://127.0.0.1:8002/ --user "Test User
 when every step went right, 1 otherwise; a logout the region never answered counts as wrong.
 `--bots N` runs N bots at once: `--user`, then the same name with 2, 3… after the last name, the
 same password; `--stagger` sets the time between their logins (250 ms, 0 for all at once).
+Each bot teleports to its own spot, 5 m from the next, around the scenario's (on a north-south
+line, for a crossing's start), so bots don't land on each other and get judged DRIFTED for being
+pushed aside; the first bot keeps the scenario's spot. `--same-spot` sends them all to the same one.
 `--help` lists the options. The passwords are read from files, never from the command line.
 RemoteAdmin is for a local test grid only: on OpenSim it is the `[RemoteAdmin]` section, with
 `access_ip_addresses = 127.0.0.1`.

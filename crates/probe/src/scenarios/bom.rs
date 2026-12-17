@@ -108,7 +108,7 @@ impl Probe {
         // a teleport: the destination's arrival bake must keep every channel
         if self.opts.neighbours {
             let (home, near) = (self.opts.home.clone(), self.opts.near.clone());
-            let middle = Vec3::new(128.0, 128.0, 30.0);
+            let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
             for region in [near, home] {
                 let mut events = client.subscribe();
                 if !self

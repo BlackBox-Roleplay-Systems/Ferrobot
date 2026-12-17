@@ -41,7 +41,7 @@ impl Probe {
         let Some(there) = hg_region_name(&address).map(str::to_owned) else {
             return;
         };
-        let middle = Vec3::new(128.0, 128.0, 30.0);
+        let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
         let me = client.state().agent_id;
         let before = all_items(client).await;
         let stamp = std::time::SystemTime::now()

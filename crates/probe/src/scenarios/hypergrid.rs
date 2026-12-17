@@ -24,7 +24,7 @@ impl Probe {
         let Some(there) = hg_region_name(&address).map(str::to_owned) else {
             return;
         };
-        let middle = Vec3::new(128.0, 128.0, 30.0);
+        let middle = self.at(Vec3::new(128.0, 128.0, 30.0));
         let me = client.state().agent_id;
         let home_bakes = client
             .state()
@@ -86,7 +86,7 @@ impl Probe {
             client,
             &format!("hg-local-tp-{there}"),
             &there,
-            Vec3::new(60.0, 60.0, 30.0),
+            self.at(Vec3::new(60.0, 60.0, 30.0)),
         )
         .await;
         if let Some(near) = o.hg_near.clone()
@@ -95,7 +95,7 @@ impl Probe {
                     client,
                     "hg-cross-setup",
                     &there,
-                    Vec3::new(230.0, 128.0, 40.0),
+                    self.lane(Vec3::new(230.0, 128.0, 40.0)),
                 )
                 .await
         {
