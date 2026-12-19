@@ -1,8 +1,8 @@
 //! Tier 0: what anyone sees without a login, as a viewer's grid list or another grid's
 //! gatekeeper sees it. The grid info (OpenSim's GridInfoServerInConnector), the login address
-//! answering at all, the Hypergrid helo (HeloServerConnector), the gatekeeper's link_region and
-//! get_region (GatekeeperServiceConnector: the calls a visitor's home grid makes before a
-//! Hypergrid teleport), and the certificate when the address is https.
+//! answering at all, the Hypergrid helo (HeloServerConnector), and the certificate when the
+//! address is https. The gatekeeper's state-changing link_region and its get_region companion are
+//! available only after an explicit permission; the default survey does not call either.
 
 use super::tls;
 use super::wire::{Op, Wire};
@@ -163,65 +163,93 @@ pub fn mixed_schemes(login_uri: &str, info: &[(String, String)]) -> Vec<(String,
         .collect()
 }
 
-/// The grid info, from `get_grid_info`, else `json_grid_info`.
-pub async fn grid_info(wire: &Wire, login_uri: &str, out: &mut Tier0) {
+/// The grid info, from `get_grid_info`, else `json_grid_info`. A refusal is returned immediately
+/// after the response that supplied it: no login, gatekeeper, or TLS request may follow it.
+pub async fn grid_info(wire: &Wire, login_uri: &str, out: &mut Tier0) -> Option<String> {
     let base = base(login_uri);
     match wire.get(Op::GridInfo, &join(&base, "get_grid_info")).await {
-        Ok(r) if r.status == 200 => match parse_grid_info(&r.body) {
+        Ok(r) => match parse_grid_info(&r.body) {
             Ok(info) => {
-                out.grid_info = info;
-                out.grid_info_source = Ok("get_grid_info".into());
+                if let Some(why) = super::grid_info_refusal(&info) {
+                    return Some(why);
+                }
+                if r.status == 200 {
+                    out.grid_info = info;
+                    out.grid_info_source = Ok("get_grid_info".into());
+                } else {
+                    out.grid_info_source = Err(format!("get_grid_info: HTTP {}", r.status));
+                }
             }
-            Err(e) => out.grid_info_source = Err(format!("get_grid_info: {e}")),
+            Err(e) if r.status == 200 => {
+                out.grid_info_source = Err(format!("get_grid_info: {e}"));
+            }
+            Err(_) => out.grid_info_source = Err(format!("get_grid_info: HTTP {}", r.status)),
         },
-        Ok(r) => out.grid_info_source = Err(format!("get_grid_info: HTTP {}", r.status)),
         Err(e) => out.grid_info_source = Err(format!("get_grid_info: {e}")),
     }
     match wire
         .get(Op::JsonGridInfo, &join(&base, "json_grid_info"))
         .await
     {
-        Ok(r) if r.status == 200 => match parse_json_grid_info(&r.body) {
+        Ok(r) => match parse_json_grid_info(&r.body) {
             Ok(info) => {
-                out.json_grid_info = Some(true);
-                if out.grid_info.is_empty() {
-                    out.grid_info = info;
-                    out.grid_info_source = Ok("json_grid_info".into());
+                // Check this response even when XML supplied the fields used by the report.
+                if let Some(why) = super::grid_info_refusal(&info) {
+                    return Some(why);
+                }
+                if r.status == 200 {
+                    out.json_grid_info = Some(true);
+                    if out.grid_info.is_empty() {
+                        out.grid_info = info;
+                        out.grid_info_source = Ok("json_grid_info".into());
+                    }
+                } else {
+                    out.json_grid_info = Some(false);
                 }
             }
             Err(_) => out.json_grid_info = Some(false),
         },
-        _ => out.json_grid_info = Some(false),
+        Err(_) => out.json_grid_info = Some(false),
     }
+    None
 }
 
-/// The certificate of an https address: checked, then, if the check failed, read without it.
+/// The certificate of an https address: checked, and read without verification only when the
+/// checked request failed specifically because certificate verification failed.
 pub async fn tls_check(wire: &Wire, url: &str) -> TlsCheck {
     let page = join(&base(url), "get_grid_info");
-    match wire.get(Op::GridInfo, &page).await {
+    match wire.get_for_tls(Op::GridInfo, &page).await {
         Ok(r) => TlsCheck {
             accepted: true,
             error: None,
             certificate: r.certificate.as_deref().and_then(tls::parse),
         },
-        Err(e) => {
+        Err(e) if e.is_certificate_verification() => {
+            let error = e.to_string();
             let certificate = match wire.get(Op::TlsInspect, &page).await {
                 Ok(r) => r.certificate.as_deref().and_then(tls::parse),
                 Err(_) => None,
             };
             TlsCheck {
                 accepted: false,
-                error: Some(e),
+                error: Some(error),
                 certificate,
             }
         }
+        Err(e) => TlsCheck {
+            accepted: false,
+            error: Some(e.to_string()),
+            certificate: None,
+        },
     }
 }
 
-/// Everything of tier 0 but the Hypergrid links.
-pub async fn run(wire: &Wire, login_uri: &str) -> Tier0 {
+/// Everything of tier 0 but the Hypergrid links, plus a grid-info refusal when one was found.
+pub async fn run(wire: &Wire, login_uri: &str) -> (Tier0, Option<String>) {
     let mut out = Tier0::default();
-    grid_info(wire, login_uri, &mut out).await;
+    if let Some(why) = grid_info(wire, login_uri, &mut out).await {
+        return (out, Some(why));
+    }
     out.login_reachable = match wire.get(Op::LoginPage, login_uri).await {
         Ok(r) => Ok(r.ms),
         Err(e) => Err(e),
@@ -251,7 +279,7 @@ pub async fn run(wire: &Wire, login_uri: &str) -> Tier0 {
         let check = tls_check(wire, &url).await;
         out.tls.insert(super::wire::host(&url), check);
     }
-    out
+    (out, None)
 }
 
 /// `host:port:Region` (the probe's `--hg-region` form), `host:port` (the default region) or a
@@ -292,8 +320,12 @@ fn struct_param(pairs: &[(&str, String)]) -> Llsd {
     Llsd::Map(m)
 }
 
-/// link_region then get_region on a gatekeeper, read-only.
-pub async fn hg_link(wire: &Wire, gatekeeper: &str, region: &str) -> HgLink {
+/// link_region then get_region on a gatekeeper, only after explicit permission. Without that
+/// permission no request is made; get_region still has its useful reporting in the opt-in flow.
+pub async fn hg_link(wire: &Wire, gatekeeper: &str, region: &str, allowed: bool) -> Option<HgLink> {
+    if !allowed {
+        return None;
+    }
     let mut out = HgLink {
         gatekeeper: super::wire::host(gatekeeper),
         region: region.to_owned(),
@@ -301,14 +333,10 @@ pub async fn hg_link(wire: &Wire, gatekeeper: &str, region: &str) -> HgLink {
     };
     let call = |method: &str, p: Llsd| ferro_client::xmlrpc::build_call(method, &p).into_bytes();
     let reply = wire
-        .post(
-            Op::LinkRegion,
+        .link_region(
             gatekeeper,
-            "text/xml",
-            call(
-                "link_region",
-                struct_param(&[("region_name", region.to_owned())]),
-            ),
+            &struct_param(&[("region_name", region.to_owned())]),
+            allowed,
         )
         .await;
     let v = match reply {
@@ -318,17 +346,17 @@ pub async fn hg_link(wire: &Wire, gatekeeper: &str, region: &str) -> HgLink {
                 Ok(v) => v,
                 Err(e) => {
                     out.link = Err(format!("link_region: {e}"));
-                    return out;
+                    return Some(out);
                 }
             }
         }
         Ok(r) => {
             out.link = Err(format!("link_region: HTTP {}", r.status));
-            return out;
+            return Some(out);
         }
         Err(e) => {
             out.link = Err(format!("link_region: {e}"));
-            return out;
+            return Some(out);
         }
     };
     if !v["result"].to_string_value().eq_ignore_ascii_case("true") {
@@ -341,7 +369,7 @@ pub async fn hg_link(wire: &Wire, gatekeeper: &str, region: &str) -> HgLink {
                 format!(": {message}")
             }
         ));
-        return out;
+        return Some(out);
     }
     let uuid = v["uuid"].to_string_value();
     let name = v["external_name"].to_string_value();
@@ -386,7 +414,7 @@ pub async fn hg_link(wire: &Wire, gatekeeper: &str, region: &str) -> HgLink {
         Ok(r) => Err(format!("get_region: HTTP {}", r.status)),
         Err(e) => Err(format!("get_region: {e}")),
     });
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -425,6 +453,31 @@ mod tests {
             base("https://grid.example:8002/login?x"),
             "https://grid.example:8002/"
         );
+    }
+
+    #[tokio::test]
+    async fn a_network_failure_is_not_retried_with_invalid_certificates() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let addr = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("connection");
+            drop(stream);
+        });
+        let wire = Wire::new(
+            "test",
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(1),
+        )
+        .expect("wire");
+        let check = tls_check(&wire, &format!("https://{addr}/")).await;
+        assert!(!check.accepted);
+        assert_eq!(
+            wire.calls().len(),
+            1,
+            "an arbitrary network error must not cause a TlsInspect retry: {:?}",
+            wire.calls()
+        );
+        server.join().expect("server");
     }
 
     #[test]

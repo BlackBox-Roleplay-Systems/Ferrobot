@@ -34,13 +34,15 @@ ferro-probe survey: a read-only survey of OpenSim grids, a scorecard for their o
 
   --grid URI            the grid's login address (its get_grid_info is read from there)
   --label NAME          the grid's name in the reports (its gridname, else its host)
+  --platform NAME       optional fork/platform selector for the release table
   --user NAME           an account on the grid, \"First Last\": one ordinary login, then logout
   --password-file FILE  a file holding the account's password (never printed)
   --password-env VAR    or the environment variable that holds it
   --start last|home     where the login asks to arrive (last)
-  --hg GATE             a Hypergrid link to resolve read-only, as a visitor's home grid does:
-                        host:port[:Region] of a gatekeeper (repeatable; the grid's own default
-                        region is always tried)
+  --hg GATE             a Hypergrid gatekeeper for the optional link_region/get_region check:
+                        host:port[:Region] (repeatable; requires --allow-link-region)
+  --allow-link-region   explicitly permit the state-changing link_region check (off by default;
+                        with this option the survey is not read-only)
   --grids FILE          several grids: sections of key = value (see below)
   --out DIR             where the scorecards go (survey-YYYY-MM-DD)
   --channel NAME        the login's channel (Ferrobot Grid Survey)
@@ -52,6 +54,7 @@ ferro-probe survey: a read-only survey of OpenSim grids, a scorecard for their o
   A grids file:
     [Some Grid]
     login = https://grid.example:8002/
+    platform = tranquillity
     user = First Last
     password_file = /home/me/.secrets/somegrid
     hg = other.example:8002:Welcome
@@ -68,6 +71,8 @@ pub enum Secret {
 pub struct Grid {
     pub label: Option<String>,
     pub login_uri: String,
+    /// Optional explicit fork/platform selector for the release table.
+    pub platform: Option<String>,
     pub user: Option<String>,
     pub password: Option<Secret>,
     pub start: String,
@@ -83,12 +88,15 @@ pub struct Options {
     pub interval: Duration,
     pub timeout: Duration,
     pub releases: Option<PathBuf>,
+    /// Explicit permission for the state-changing link_region operation. Always false by default.
+    pub allow_link_region: bool,
 }
 
 fn new_grid(login_uri: String) -> Grid {
     Grid {
         label: None,
         login_uri,
+        platform: None,
         user: None,
         password: None,
         start: "last".into(),
@@ -119,6 +127,7 @@ pub fn parse_grids_file(text: &str) -> Result<Vec<Grid>, String> {
         let v = v.trim().to_owned();
         match k.trim() {
             "login" => g.login_uri = v,
+            "platform" => g.platform = Some(v),
             "user" => g.user = Some(v),
             "password_file" => g.password = Some(Secret::File(v.into())),
             "password_env" => g.password = Some(Secret::Env(v)),
@@ -167,6 +176,7 @@ impl Options {
             interval: Duration::from_millis(1000),
             timeout: Duration::from_secs(20),
             releases: None,
+            allow_link_region: false,
         };
         let mut one: Option<Grid> = None;
         let mut file: Option<PathBuf> = None;
@@ -186,6 +196,13 @@ impl Options {
                     grid(&mut one)?;
                     if let Some(g) = one.as_mut() {
                         g.label = Some(v);
+                    }
+                }
+                "--platform" => {
+                    let v = value()?;
+                    grid(&mut one)?;
+                    if let Some(g) = one.as_mut() {
+                        g.platform = Some(v);
                     }
                 }
                 "--user" => {
@@ -223,6 +240,7 @@ impl Options {
                         g.hg.push(v);
                     }
                 }
+                "--allow-link-region" => o.allow_link_region = true,
                 "--grids" => file = Some(value()?.into()),
                 "--out" => o.out = Some(value()?.into()),
                 "--channel" => o.channel = value()?,
@@ -288,19 +306,41 @@ impl Options {
 pub fn grid_info_refusal(info: &[(String, String)]) -> Option<String> {
     use ferro_client::GridKind;
     for key in ["gridname", "gridnick", "platform"] {
-        if let Some(v) = tier0::field(info, key)
-            && GridKind::from_text(v) == GridKind::SecondLife
+        for (_, v) in info
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(key))
         {
-            return Some(format!("refused: the grid info's {key} says Second Life"));
+            if v.trim().is_empty() {
+                continue;
+            }
+            let kind = GridKind::from_text(v);
+            if kind.guarded() {
+                let why = if kind == GridKind::SecondLife {
+                    "says Second Life".to_owned()
+                } else {
+                    "is ambiguous or may be Second Life".to_owned()
+                };
+                return Some(format!("refused: the grid info's {key} {why}"));
+            }
         }
     }
     for key in ["login", "gatekeeper", "home"] {
-        if let Some(v) = tier0::field(info, key)
-            && GridKind::from_login_uri(v) == GridKind::SecondLife
+        for (_, v) in info
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(key))
         {
-            return Some(format!(
-                "refused: the grid info's {key} is a Second Life address"
-            ));
+            if v.trim().is_empty() {
+                continue;
+            }
+            let kind = GridKind::from_login_uri(v);
+            if kind.guarded() {
+                let why = if kind == GridKind::SecondLife {
+                    "is a Second Life address".to_owned()
+                } else {
+                    "is an ambiguous or Second Life address".to_owned()
+                };
+                return Some(format!("refused: the grid info's {key} {why}"));
+            }
         }
     }
     None
@@ -350,7 +390,7 @@ pub async fn survey_grid(
                 helo: Err(e.clone()),
                 ..tier0::Tier0::default()
             };
-            return scorecard::build(
+            return scorecard::build_with_platform(
                 table,
                 &fallback_label,
                 &grid.login_uri,
@@ -359,15 +399,16 @@ pub async fn survey_grid(
                 &t0,
                 None,
                 Some(e),
+                grid.platform.as_deref(),
             );
         }
     };
-    let mut t0 = tier0::run(&wire, &grid.login_uri).await;
+    let (mut t0, tier0_stopped) = tier0::run(&wire, &grid.login_uri).await;
     let label = grid.label.clone().unwrap_or_else(|| {
         tier0::field(&t0.grid_info, "gridname").map_or(fallback_label.clone(), str::to_owned)
     });
-    if let Some(why) = grid_info_refusal(&t0.grid_info) {
-        let mut card = scorecard::build(
+    if let Some(why) = tier0_stopped.or_else(|| grid_info_refusal(&t0.grid_info)) {
+        let mut card = scorecard::build_with_platform(
             table,
             &label,
             &grid.login_uri,
@@ -376,16 +417,20 @@ pub async fn survey_grid(
             &t0,
             None,
             Some(why),
+            grid.platform.as_deref(),
         );
         card.requests = wire.calls();
         return card;
     }
-    // the grid's own gatekeeper and its default region, then the links asked for
-    let mut own = tier0::hg_link(&wire, &t0.gatekeeper, "").await;
-    own.own_default = true;
-    t0.links.push(own);
+    // The state-changing link_region check is opt-in. In the default survey these are not asked.
+    if let Some(mut own) = tier0::hg_link(&wire, &t0.gatekeeper, "", opts.allow_link_region).await {
+        own.own_default = true;
+        t0.links.push(own);
+    }
     for (gate, region) in grid.hg.iter().filter_map(|t| tier0::parse_hg_target(t)) {
-        t0.links.push(tier0::hg_link(&wire, &gate, &region).await);
+        if let Some(link) = tier0::hg_link(&wire, &gate, &region, opts.allow_link_region).await {
+            t0.links.push(link);
+        }
     }
     let mut stopped = None;
     let t1 = match (&grid.user, &grid.password) {
@@ -428,11 +473,12 @@ pub async fn survey_grid(
         .map(|h| h.name.clone())
         .filter(|n| !n.is_empty())
         && stopped.is_none()
+        && let Some(link) =
+            tier0::hg_link(&wire, &t0.gatekeeper, &name, opts.allow_link_region).await
     {
-        t0.links
-            .push(tier0::hg_link(&wire, &t0.gatekeeper, &name).await);
+        t0.links.push(link);
     }
-    let mut card = scorecard::build(
+    let mut card = scorecard::build_with_platform(
         table,
         &label,
         &grid.login_uri,
@@ -441,6 +487,7 @@ pub async fn survey_grid(
         &t0,
         t1.as_ref(),
         stopped,
+        grid.platform.as_deref(),
     );
     card.requests = wire.calls();
     card
@@ -567,6 +614,12 @@ mod tests {
         assert_eq!(o.grids.len(), 1);
         assert_eq!(o.grids[0].password, Some(Secret::File("/tmp/x".into())));
         assert_eq!(o.interval, Duration::from_millis(250));
+        assert!(!o.allow_link_region);
+        assert!(
+            parse(&["--grid", "http://127.0.0.1:9300/", "--allow-link-region",])
+                .expect("explicit permission")
+                .allow_link_region
+        );
         assert!(parse(&["--grid", "http://x/", "--user", "A B"]).is_err());
         assert!(parse(&["--user", "A B"]).is_err());
         assert!(parse(&[]).is_err());
@@ -640,6 +693,15 @@ login = http://127.0.0.1:9400/
         assert!(grid_info_refusal(&info("gridname", "Second Life")).is_some());
         assert!(grid_info_refusal(&info("gridnick", "secondlife")).is_some());
         assert!(grid_info_refusal(&info("platform", "Second Life Server")).is_some());
+        assert!(grid_info_refusal(&info("gridname", "Agni")).is_some());
+        assert!(grid_info_refusal(&info("gridname", "secondlife.com.example")).is_some());
+        assert!(
+            grid_info_refusal(&[
+                ("gridname".into(), "OpenSim".into()),
+                ("gridname".into(), "Second Life".into()),
+            ])
+            .is_some()
+        );
         assert!(
             grid_info_refusal(&info(
                 "login",
@@ -647,6 +709,7 @@ login = http://127.0.0.1:9400/
             ))
             .is_some()
         );
+        assert!(grid_info_refusal(&info("login", "https://secondlife.com.example/")).is_some());
         assert_eq!(grid_info_refusal(&info("gridname", "HG Rig A")), None);
         assert_eq!(grid_info_refusal(&info("platform", "OpenSim")), None);
     }

@@ -139,7 +139,6 @@ async fn a_full_survey_reads_and_changes_nothing() {
     assert_eq!(status(card, "server version"), "info");
     assert_eq!(status(card, "grid info"), "supported");
     assert_eq!(status(card, "helo"), "supported");
-    assert_eq!(status(card, "link to the default region"), "supported");
     assert_eq!(status(card, "AIS v3"), "supported");
     assert_eq!(status(card, "Server-side appearance"), "supported");
     assert_eq!(status(card, "PBR"), "supported");
@@ -172,12 +171,13 @@ async fn a_full_survey_reads_and_changes_nothing() {
             "the survey sent {method} {path}"
         );
     }
-    // the default region, then the region the login arrived in, by name
-    assert_eq!(
-        grid.gatekeeper_calls(),
-        ["link_region", "get_region", "link_region", "get_region"]
+    // The default survey never calls the state-changing link_region operation.
+    assert!(grid.gatekeeper_calls().is_empty());
+    assert!(
+        !run.card["requests"]
+            .as_array()
+            .is_some_and(|requests| requests.iter().any(|r| r["request"] == "link_region"))
     );
-    assert_eq!(status(card, "link to Test Region"), "supported");
     // the report holds no secret of the session
     let text = format!("{card}{}", run.markdown);
     assert!(
@@ -187,6 +187,22 @@ async fn a_full_survey_reads_and_changes_nothing() {
     assert!(
         !text.contains(grid.password()),
         "the password in the report"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn link_region_requires_explicit_permission() {
+    let grid = TestGrid::start(current()).await.expect("the test grid");
+    let read = survey(&grid, "read-only-link", false, &[]);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    assert!(grid.gatekeeper_calls().is_empty());
+
+    let linked = survey(&grid, "permitted-link", false, &["--allow-link-region"]);
+    assert_eq!(linked.code, Some(0), "{}", linked.stderr);
+    assert_eq!(grid.gatekeeper_calls(), ["link_region", "get_region"]);
+    assert_eq!(
+        status(&linked.card, "link to the default region"),
+        "supported"
     );
 }
 
@@ -265,6 +281,34 @@ async fn a_grid_that_says_it_is_second_life_is_left_at_once() {
     );
     assert_eq!(grid.count(|s| matches!(s, Seen::Login { .. })), 0);
     assert!(grid.gatekeeper_calls().is_empty());
+    assert_eq!(
+        grid.http_requests(),
+        vec![("GET".to_owned(), "/get_grid_info".to_owned())],
+        "no other grid-info, login, gatekeeper, or TLS request may follow a refusal"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_grid_info_is_refused_before_derived_requests() {
+    let grid = TestGrid::start(GridConfig {
+        grid_info: vec![("gridname".into(), "Agni".into())],
+        ..GridConfig::default()
+    })
+    .await
+    .expect("grid");
+    let run = survey(&grid, "ambiguous-info", true, &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.card["stopped"]
+            .as_str()
+            .is_some_and(|s| s.contains("Second Life")),
+        "{:#}",
+        run.card
+    );
+    assert_eq!(grid.count(|s| matches!(s, Seen::Login { .. })), 0);
+    assert!(grid.gatekeeper_calls().is_empty());
+    assert_eq!(grid.http_requests().len(), 1);
+    assert_eq!(grid.http_requests()[0].1, "/get_grid_info");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -358,7 +402,7 @@ async fn requests_are_paced() {
     let run = survey(&grid, "paced", false, &["--interval-ms", "300"]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let n = run.card["requests"].as_array().map_or(0, Vec::len) as u32;
-    assert!(n >= 6, "{n} requests");
+    assert!(n >= 4, "{n} requests");
     assert!(
         run.elapsed >= Duration::from_millis(300) * (n - 1),
         "{n} requests in {:?}",
@@ -382,7 +426,16 @@ async fn a_hypergrid_link_to_another_grid() {
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .to_owned();
-    let run = survey(&a, "hg", false, &["--hg", &format!("{gate}:Other Region")]);
+    let run = survey(
+        &a,
+        "hg",
+        false,
+        &[
+            "--allow-link-region",
+            "--hg",
+            &format!("{gate}:Other Region"),
+        ],
+    );
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(status(&run.card, "link to Other Region"), "supported");
     assert_eq!(b.gatekeeper_calls(), ["link_region", "get_region"]);
@@ -390,7 +443,7 @@ async fn a_hypergrid_link_to_another_grid() {
         &a,
         "hg-missing",
         false,
-        &["--hg", &format!("{gate}:Nowhere")],
+        &["--allow-link-region", "--hg", &format!("{gate}:Nowhere")],
     );
     assert_eq!(status(&run.card, "link to Nowhere"), "broken");
 }

@@ -2,7 +2,7 @@
 //! owner. The wording stays neutral: what the grid answered, what a newer release brings from its
 //! public notes. It never makes security claims.
 
-use super::releases::{Identified, Platform, Table, against_release, compare};
+use super::releases::{Identified, Platform, Table, against_release, compare, version_in};
 use super::tier0::{Tier0, field};
 use super::tier1::Tier1;
 use super::wire::Call;
@@ -63,6 +63,8 @@ pub struct Scorecard {
     /// Why the survey of this grid stopped before its end, when it did.
     pub stopped: Option<String>,
     pub verdict: Verdict,
+    /// Owner-facing next steps, derived from the observed version and checks.
+    pub actions: Vec<String>,
     pub items: Vec<Item>,
     pub requests: Vec<Call>,
     pub udp_sent: Vec<&'static str>,
@@ -84,7 +86,17 @@ fn item(area: &'static str, check: &str, status: Status, evidence: impl Into<Str
 }
 
 /// The verdict from the simulator's version.
+#[cfg(test)]
 pub fn verdict(table: &Table, server: Option<&str>) -> Verdict {
+    verdict_with_platform(table, server, None)
+}
+
+/// The verdict from the simulator's version, with an optional explicit fork/platform selector.
+pub fn verdict_with_platform(
+    table: &Table,
+    server: Option<&str>,
+    platform_override: Option<&str>,
+) -> Verdict {
     let mut v = Verdict {
         server: server.map(str::to_owned),
         identified: None,
@@ -96,7 +108,27 @@ pub fn verdict(table: &Table, server: Option<&str>) -> Verdict {
         v.summary = "The server's version is not known (it is given after a login).".into();
         return v;
     };
-    let Some(id) = table.identify(server) else {
+    let id = match platform_override {
+        Some(name) => table
+            .platforms
+            .iter()
+            .find(|platform| platform.id == name || platform.name.eq_ignore_ascii_case(name))
+            .map(|platform| Identified {
+                platform: platform.name.clone(),
+                platform_id: Some(platform.id.clone()),
+                version: version_in(server),
+            }),
+        None => table.identify(server),
+    };
+    if id.is_none() && platform_override.is_some() {
+        v.summary = format!(
+            "The requested platform \"{}\" is not in the release table (dated {}).",
+            platform_override.unwrap_or_default(),
+            table.updated
+        );
+        return v;
+    }
+    let Some(id) = id else {
         v.summary = format!(
             "The server calls itself \"{server}\", a platform the release table (dated {}) does not list.",
             table.updated
@@ -210,7 +242,87 @@ fn days(secs: i64) -> i64 {
     secs.div_euclid(86_400)
 }
 
+fn owner_actions(
+    table: &Table,
+    verdict: &Verdict,
+    items: &[Item],
+    t0: &Tier0,
+    stopped: Option<&str>,
+) -> Vec<String> {
+    let mut actions = Vec::new();
+    let mut push = |action: String| {
+        if !actions.contains(&action) {
+            actions.push(action);
+        }
+    };
+
+    if let Some(id) = &verdict.identified {
+        let platform = id.platform_id.as_deref().and_then(|id| table.platform(id));
+        let Some(platform) = platform else {
+            push("Identify the exact server fork and add its release data before recommending an upgrade.".into());
+            return actions;
+        };
+        if platform.releases.is_empty() {
+            push("Identify the exact fork and version, then compare it with the Tranquillity 1.2 release candidate and backport relevant fixes if needed.".into());
+        }
+        if !id.version.is_empty() {
+            if let Some(latest) = platform.latest()
+                && against_release(&id.version, &latest.version).is_lt()
+            {
+                push(format!(
+                    "Update to {} ({}) or later; it includes the fixes listed in this report.",
+                    latest.version, latest.date
+                ));
+            }
+            if let Some(candidate) =
+                platform.releases.iter().rev().find(|release| {
+                    release.candidate && compare(&release.version, &id.version).is_gt()
+                })
+            {
+                push(format!(
+                    "Evaluate the {} release candidate ({}): {}",
+                    candidate.version,
+                    candidate.date,
+                    candidate.brings.join("; ")
+                ));
+            }
+        }
+        if platform.id == "tranquillity" {
+            push("Back up databases and configuration, then test the 1.2 upgrade on a copy of production data.".into());
+            push("Review the Groups V2 migration and set the same Groups SecretKey on Robust and every region server.".into());
+            push("Set ControlPlaneTrustedHosts and protect /assets and /xinventory with network access controls; the allowlist does not cover those endpoints.".into());
+            push(
+                "Replace placeholder passwords and keys before exposing servers to other machines."
+                    .into(),
+            );
+        }
+    } else {
+        push("Identify the exact server fork and version, then add its release data before recommending an upgrade.".into());
+    }
+
+    if items.iter().any(|item| item.status == Status::Broken) {
+        push("Investigate and fix the broken checks in this report; reproduce them before treating them as confirmed security issues.".into());
+    }
+    if items.iter().any(|item| item.status == Status::Behind) {
+        push("Update or backport the fixes that introduced the missing capabilities.".into());
+    }
+    if t0.tls.values().any(|check| !check.accepted) {
+        push("Review or replace the TLS certificate and endpoint configuration.".into());
+    }
+    if !t0.mixed_schemes.is_empty() {
+        push(
+            "Make HTTP/HTTPS endpoint configuration consistent; prefer HTTPS for public grids."
+                .into(),
+        );
+    }
+    if stopped.is_some() {
+        push("Review the stopped check and grid identity before running further probes.".into());
+    }
+    actions
+}
+
 /// The scorecard of one grid.
+#[cfg(test)]
 pub fn build(
     table: &Table,
     label: &str,
@@ -220,6 +332,22 @@ pub fn build(
     t0: &Tier0,
     t1: Option<&Tier1>,
     stopped: Option<String>,
+) -> Scorecard {
+    build_with_platform(
+        table, label, login_uri, run_date, now, t0, t1, stopped, None,
+    )
+}
+
+pub fn build_with_platform(
+    table: &Table,
+    label: &str,
+    login_uri: &str,
+    run_date: &str,
+    now: i64,
+    t0: &Tier0,
+    t1: Option<&Tier1>,
+    stopped: Option<String>,
+    platform: Option<&str>,
 ) -> Scorecard {
     let mut items = Vec::new();
     // tier 0
@@ -414,7 +542,7 @@ pub fn build(
 
     // tier 1
     let server = t1.and_then(|t| t.region.version.clone());
-    let verdict = verdict(table, server.as_deref());
+    let verdict = verdict_with_platform(table, server.as_deref(), platform);
     let platform = verdict.identified.as_ref().and_then(|id| {
         Some((
             table.platform(id.platform_id.as_deref()?)?,
@@ -720,6 +848,7 @@ pub fn build(
         ),
     );
     let grid_name = field(&t0.grid_info, "gridname").unwrap_or(label).to_owned();
+    let actions = owner_actions(table, &verdict, &items, t0, stopped.as_deref());
     Scorecard {
         label: label.to_owned(),
         grid_name,
@@ -729,6 +858,7 @@ pub fn build(
         tier1_run,
         stopped,
         verdict,
+        actions,
         items,
         requests: Vec::new(),
         udp_sent: t1.map(|t| t.udp_sent.clone()).unwrap_or_default(),
@@ -780,6 +910,13 @@ pub fn markdown(s: &Scorecard) -> String {
         s.count(Status::Behind),
         s.count(Status::Info)
     ));
+    if !s.actions.is_empty() {
+        o.push_str("\n## Owner actions\n\nThese are recommended next steps based on the observed evidence.\n\n");
+        for (index, action) in s.actions.iter().enumerate() {
+            o.push_str(&format!("{}. {}\n", index + 1, md_cell(action)));
+        }
+        o.push('\n');
+    }
     if let Some(why) = &s.stopped {
         o.push_str(&format!("The survey stopped early: {}\n\n", md_cell(why)));
     }
@@ -827,8 +964,9 @@ pub fn markdown(s: &Scorecard) -> String {
     }
     o.push_str(
         "\n## About this survey\n\nThe survey reads what any visitor's viewer is shown: the public grid info, the \
-         Hypergrid gatekeeper's answers and, with an account, one ordinary login and logout. It changes nothing \
-         on the grid: no objects, inventory, chat or money. \"Missing\" means the grid did not offer it when \
+         Hypergrid gatekeeper's answers and, with an account, one ordinary login and logout. The default \
+         survey changes nothing on the grid: no objects, inventory, chat or money; link_region is used only \
+         when explicitly requested. \"Missing\" means the grid did not offer it when \
          asked; that may be a deliberate choice. \"Behind\" compares the server's version with the release \
          data's date shown above.\n",
     );
@@ -848,6 +986,7 @@ pub fn json(s: &Scorecard) -> Value {
         "platform": s.verdict.identified.as_ref().map(|i| i.platform.clone()),
         "version": s.verdict.identified.as_ref().map(|i| i.version.clone()),
         "verdict": s.verdict.summary,
+        "actions": s.actions,
         "latest": s.verdict.latest.as_ref().map(|(v, d)| json!({"version": v, "date": d})),
         "brings": s.verdict.brings.iter().map(|(v, d, n)| json!({"version": v, "date": d, "notes": n})).collect::<Vec<_>>(),
         "counts": {
@@ -1172,6 +1311,78 @@ mod tests {
         );
         assert!(v.summary.contains("newer than 1.1.3"), "{}", v.summary);
         assert!(v.brings.is_empty());
+    }
+
+    #[test]
+    fn owner_actions_include_upgrade_and_candidate() {
+        let table = Table::built_in();
+        let card = build(
+            &table,
+            "x",
+            "http://g/",
+            "d",
+            0,
+            &t0(),
+            Some(&t1("OpenSim-NGC Tranquillity Release 1.0.49.12+abc", &[])),
+            None,
+        );
+        assert!(
+            card.actions
+                .iter()
+                .any(|action| action.contains("Update to 1.1.3")),
+            "{:?}",
+            card.actions
+        );
+        assert!(
+            card.actions
+                .iter()
+                .any(|action| action.contains("1.2 release candidate")),
+            "{:?}",
+            card.actions
+        );
+        assert!(markdown(&card).contains("## Owner actions"));
+        assert!(json(&card)["actions"].is_array());
+    }
+
+    #[test]
+    fn platform_override_selects_the_fork() {
+        let table = Table::built_in();
+        let identified =
+            verdict_with_platform(&table, Some("custom build 1.0"), Some("tranquillity"));
+        assert_eq!(
+            identified
+                .identified
+                .as_ref()
+                .map(|id| id.platform_id.as_deref()),
+            Some(Some("tranquillity"))
+        );
+        let unknown = verdict_with_platform(&table, Some("custom build"), Some("not-a-platform"));
+        assert!(unknown.summary.contains("not in the release table"));
+
+        let fork = verdict_with_platform(&table, Some("custom build"), Some("cinder-tranquillity"));
+        assert_eq!(
+            fork.identified.as_ref().map(|id| id.platform_id.as_deref()),
+            Some(Some("cinder-tranquillity"))
+        );
+        let card = build_with_platform(
+            &table,
+            "fork",
+            "http://g/",
+            "d",
+            0,
+            &t0(),
+            Some(&t1("custom build 1.0", &[])),
+            None,
+            Some("cinder-tranquillity"),
+        );
+        assert!(
+            card.actions
+                .iter()
+                .any(|action| action
+                    .contains("compare it with the Tranquillity 1.2 release candidate")),
+            "{:?}",
+            card.actions
+        );
     }
 
     #[test]

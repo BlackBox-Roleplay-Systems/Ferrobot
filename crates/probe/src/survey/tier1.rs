@@ -6,14 +6,14 @@
 //! where the grid puts it, stands, and leaves. The connect sequence is the viewer's
 //! (llstartup.cpp), as ferro-client's network task does it, trimmed to what the survey needs.
 
-use super::wire::{Call, Op, Wire, host};
+use super::wire::{Op, Wire};
 use ferro_client::circuit::{Circuit, Resend};
 use ferro_client::login::{self, LoginOptions, LoginRequest, StartLocation};
-use ferro_llsd::Llsd;
+use ferro_llsd::{Llsd, Map};
 use ferro_msg::msgs::*;
 use ferro_msg::{Msg, MsgId, field_str, parse_packet};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
@@ -90,6 +90,31 @@ pub struct LoginFacts {
     pub seed_scheme: String,
 }
 
+/// Only the login fields the survey uses. Keeping this separate from the client's full login
+/// response avoids retaining account fields that a read-only survey does not need.
+#[derive(Clone)]
+struct SurveyLogin {
+    agent_id: uuid::Uuid,
+    session_id: uuid::Uuid,
+    sim_ip: Ipv4Addr,
+    sim_port: u16,
+    circuit_code: u32,
+    seed_capability: String,
+}
+
+impl std::fmt::Debug for SurveyLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SurveyLogin")
+            .field("agent_id", &"(set)")
+            .field("session_id", &"(set)")
+            .field("sim_ip", &"(set)")
+            .field("sim_port", &"(set)")
+            .field("circuit_code", &"(set)")
+            .field("seed_capability", &"(set)")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RegionFacts {
     pub handshake: Option<Handshake>,
@@ -144,6 +169,15 @@ const LOGIN_VALUES: &[&str] = &[
     "region_size_y",
 ];
 
+fn safe_login_value(value: &str) -> String {
+    if !value.contains("://") {
+        return value.to_owned();
+    }
+    reqwest::Url::parse(value)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|_| "invalid URL".into())
+}
+
 pub fn login_facts(v: &Llsd) -> LoginFacts {
     let mut facts = LoginFacts::default();
     if let Some(m) = v.as_map() {
@@ -152,7 +186,9 @@ pub fn login_facts(v: &Llsd) -> LoginFacts {
             let value = &m.get(*key);
             match value {
                 Some(Llsd::String(s) | Llsd::Uri(s)) if !s.trim().is_empty() => {
-                    facts.values.insert((*key).into(), s.trim().to_owned());
+                    facts
+                        .values
+                        .insert((*key).into(), safe_login_value(s.trim()));
                 }
                 Some(Llsd::Integer(n)) => {
                     facts.values.insert((*key).into(), n.to_string());
@@ -229,7 +265,7 @@ impl Udp {
 /// Where the session stands, for [`pump`].
 struct Session<'a> {
     udp: Udp,
-    login: &'a login::LoginResponse,
+    login: &'a SurveyLogin,
     facts: RegionFacts,
     movement_sent: Option<Instant>,
 }
@@ -312,7 +348,9 @@ impl Session<'_> {
                 product_sku: field_str(&m.region_info2.product_sku),
             });
         } else if id == LogoutReply::ID {
-            self.facts.logged_out = true;
+            if pkt.decode::<LogoutReply>().is_ok() {
+                self.facts.logged_out = true;
+            }
         } else if id == KickUser::ID {
             let reason = pkt
                 .decode::<KickUser>()
@@ -394,6 +432,218 @@ pub fn granted(reply: &Llsd) -> (BTreeSet<String>, BTreeSet<String>) {
     (names, schemes)
 }
 
+fn split_username(username: &str) -> (String, String) {
+    let t = username.trim();
+    let mut parts = t.split([' ', '.']).filter(|s| !s.is_empty());
+    let first = parts.next().unwrap_or("").to_owned();
+    let last = parts.next().unwrap_or("Resident").to_owned();
+    (first, last)
+}
+
+/// A stable, survey-local device identifier. No hardware identifier is read; this is only the
+/// identifier field OpenSim's login service expects.
+fn device_id(kind: &str, username: &str) -> String {
+    // FNV-1a 128, with the same account-scoped input as the client's device identifier.
+    let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58du128;
+    for b in format!("ferrobot\n{kind}\n{}", username.trim().to_ascii_lowercase()).bytes() {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_0013u128);
+    }
+    uuid::Uuid::from_u128(hash).simple().to_string()
+}
+
+fn platform_version() -> String {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    release
+        .trim()
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Build the login parameters without exposing them in logs. The password is hashed by the client
+/// helper; the survey never prints this map.
+fn login_params(req: &LoginRequest, with: &LoginOptions) -> Llsd {
+    let (first, last) = split_username(&req.username);
+    let mut p = Map::new();
+    p.insert("first".into(), first.into());
+    p.insert("last".into(), last.into());
+    p.insert(
+        "passwd".into(),
+        login::hash_password(&req.password, login::is_linden_login(&req.login_uri)).into(),
+    );
+    p.insert("start".into(), req.start.to_login_string().into());
+    p.insert("channel".into(), with.channel.clone().into());
+    p.insert("version".into(), with.version.clone().into());
+    p.insert("platform".into(), "lnx".into());
+    let platform_version = platform_version();
+    if !platform_version.is_empty() {
+        p.insert("platform_version".into(), platform_version.into());
+    }
+    p.insert("platform_string".into(), "Linux".into());
+    p.insert("address_size".into(), 64.into());
+    p.insert("mac".into(), device_id("mac", &req.username).into());
+    p.insert("id0".into(), device_id("id0", &req.username).into());
+    p.insert("host_id".into(), "".into());
+    p.insert("agree_to_tos".into(), false.into());
+    p.insert("read_critical".into(), false.into());
+    p.insert("last_exec_event".into(), 0.into());
+    p.insert("last_exec_duration".into(), (-1).into());
+    p.insert(
+        "last_exec_session_id".into(),
+        uuid::Uuid::nil().to_string().into(),
+    );
+    p.insert("extended_errors".into(), true.into());
+    p.insert("token".into(), "".into());
+    p.insert("mfa_hash".into(), "".into());
+    p.insert(
+        "options".into(),
+        Llsd::Array(
+            with.options
+                .iter()
+                .map(|s| Llsd::from(s.as_str()))
+                .collect(),
+        ),
+    );
+    Llsd::Map(p)
+}
+
+fn parse_survey_login(v: &Llsd) -> Result<SurveyLogin, String> {
+    let agent_id = v["agent_id"].as_uuid();
+    if agent_id.is_nil() {
+        return Err("malformed login response: agent_id".into());
+    }
+    let session_id = v["session_id"].as_uuid();
+    if session_id.is_nil() {
+        return Err("malformed login response: session_id".into());
+    }
+    let sim_ip = v["sim_ip"]
+        .as_str()
+        .parse::<Ipv4Addr>()
+        .map_err(|_| "malformed login response: sim_ip".to_owned())?;
+    let sim_port = u16::try_from(v["sim_port"].as_i32())
+        .map_err(|_| "malformed login response: sim_port".to_owned())?;
+    if sim_port == 0 {
+        return Err("malformed login response: sim_port".into());
+    }
+    let seed_capability = v["seed_capability"].as_str().to_owned();
+    if ferro_client::GridKind::from_url(&seed_capability).guarded() {
+        return Err(
+            "refused: the seed capability is not a confirmed OpenSim address (Second Life guard)"
+                .into(),
+        );
+    }
+    Ok(SurveyLogin {
+        agent_id,
+        session_id,
+        sim_ip,
+        sim_port,
+        circuit_code: v["circuit_code"].as_u32(),
+        seed_capability,
+    })
+}
+
+fn check_login_uri(uri: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(uri.trim()).map_err(|_| "invalid login address".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("unsupported login address scheme".into());
+    }
+    if ferro_client::GridKind::from_login_uri(uri).guarded() {
+        return Err(
+            "refused: the login address is not a confirmed OpenSim grid (Second Life guard)".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Survey logins may continue only on the same host and port, and never downgrade HTTPS.
+fn may_follow_login(from: &str, to: &str) -> bool {
+    let (Ok(from), Ok(to)) = (
+        reqwest::Url::parse(from.trim()),
+        reqwest::Url::parse(to.trim()),
+    ) else {
+        return false;
+    };
+    if !matches!(to.scheme(), "http" | "https")
+        || (from.scheme() == "https" && to.scheme() != "https")
+    {
+        return false;
+    }
+    let authority = |u: &reqwest::Url| {
+        Some((
+            u.host_str()?.trim_end_matches('.').to_ascii_lowercase(),
+            u.port(),
+        ))
+    };
+    authority(&from) == authority(&to)
+}
+
+fn next_login_url(at: &str, next: &str) -> Result<String, String> {
+    let base = reqwest::Url::parse(at).map_err(|_| "invalid login response address".to_owned())?;
+    let next = base
+        .join(next)
+        .map_err(|_| "invalid login next_url".to_owned())?
+        .to_string();
+    check_login_uri(&next)?;
+    if !may_follow_login(at, &next) {
+        return Err("login redirect left the same OpenSim server".into());
+    }
+    Ok(next)
+}
+
+/// The survey's closed login exchange. Every attempt goes through `Wire`, including redirects and
+/// indeterminate replies, and `next_method` can never select another XML-RPC operation.
+async fn login_exchange(
+    wire: &Wire,
+    req: &LoginRequest,
+    with: &LoginOptions,
+) -> Result<(SurveyLogin, Llsd), String> {
+    let params = login_params(req, with);
+    let mut uri = req.login_uri.clone();
+    for _attempt in 0..5 {
+        check_login_uri(&uri)?;
+        let reply = wire.login(&uri, &params).await?;
+        if matches!(reply.status, 307 | 308) {
+            let location = reply
+                .headers
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("login redirect without a location")?;
+            uri = next_login_url(&uri, location)?;
+            continue;
+        }
+        if !(200..300).contains(&reply.status) {
+            return Err(format!("HTTP {}", reply.status));
+        }
+        let v = ferro_client::xmlrpc::parse_response(&reply.body).map_err(|e| e.to_string())?;
+        match v["login"].to_string_value().as_str() {
+            "true" => {
+                let login = parse_survey_login(&v)?;
+                return Ok((login, v));
+            }
+            "indeterminate" => {
+                let next_method = v["next_method"].to_string_value();
+                if !next_method.is_empty() && next_method != "login_to_simulator" {
+                    return Err("server requested an unsupported next_method; login stopped".into());
+                }
+                let next = v["next_url"].as_str();
+                if next.is_empty() {
+                    return Err("indeterminate login without next_url".into());
+                }
+                uri = next_login_url(&uri, next)?;
+                // The method remains login_to_simulator on every attempt.
+            }
+            _ => {
+                let reason = v["reason"].to_string_value();
+                return Err(format!("login refused ({reason})"));
+            }
+        }
+    }
+    Err("too many login redirects".into())
+}
+
 pub struct Settings<'a> {
     pub login_uri: &'a str,
     pub channel: &'a str,
@@ -417,31 +667,13 @@ pub async fn run(wire: &Wire, settings: &Settings<'_>, account: &Credentials) ->
             .map(|s| (*s).to_owned())
             .collect(),
     };
-    wire.pace().await;
     let t = Instant::now();
-    let reply = login::login_with(&wire.http, &req, &with).await;
+    let reply = login_exchange(wire, &req, &with).await;
     out.login_ms = t.elapsed().as_millis() as u64;
     let (resp, raw) = match reply {
-        Ok(r) => {
-            wire.record(Call {
-                op: Op::Login,
-                host: host(settings.login_uri),
-                status: Some(200),
-                ms: out.login_ms,
-                error: None,
-            });
-            r
-        }
-        Err(e) => {
-            // the grid's refusal, never the password: the error holds what the grid said
-            let why = e.to_string();
-            wire.record(Call {
-                op: Op::Login,
-                host: host(settings.login_uri),
-                status: None,
-                ms: out.login_ms,
-                error: Some(why.clone()),
-            });
+        Ok(r) => r,
+        Err(why) => {
+            // The request itself is already recorded by Wire; never record the password or reply.
             out.login = Some(Err(why.clone()));
             out.stopped = Some(format!("login: {why}"));
             return out;
@@ -466,7 +698,7 @@ pub async fn run(wire: &Wire, settings: &Settings<'_>, account: &Credentials) ->
     };
     let stopped = connect(wire, &mut s, &resp, &mut out).await;
     out.stopped = stopped;
-    if s.facts.ended.is_none() {
+    if s.facts.ended.is_none() && !s.udp.sent.is_empty() {
         let mut m = LogoutRequest::default();
         m.agent_data.agent_id = resp.agent_id;
         m.agent_data.session_id = resp.session_id;
@@ -482,7 +714,7 @@ pub async fn run(wire: &Wire, settings: &Settings<'_>, account: &Credentials) ->
         });
         s.udp.circuit.flush_acks(&s.udp.sock);
     } else {
-        out.logout = Some(Err("the region had ended the session".into()));
+        out.logout = Some(Err("no region session was opened for logout".into()));
     }
     out.region = s.facts;
     out.udp_sent = s.udp.sent;
@@ -493,7 +725,7 @@ pub async fn run(wire: &Wire, settings: &Settings<'_>, account: &Credentials) ->
 async fn connect(
     wire: &Wire,
     s: &mut Session<'_>,
-    resp: &login::LoginResponse,
+    resp: &SurveyLogin,
     out: &mut Tier1,
 ) -> Option<String> {
     // the seed's host says Second Life: stop before anything else
@@ -546,6 +778,9 @@ async fn connect(
             body,
         ))
         .await;
+    if let Some(why) = s.facts.ended.clone() {
+        return Some(why);
+    }
     let caps = match seed {
         Ok(r) if r.status == 200 => match ferro_llsd::from_xml(&r.body) {
             Ok(v) => v,
@@ -569,14 +804,25 @@ async fn connect(
 
     let url = caps["SimulatorFeatures"].as_str().to_owned();
     if !url.is_empty() {
+        if ferro_client::GridKind::from_url(&url).guarded() {
+            return Some("refused: SimulatorFeatures is not a confirmed OpenSim address".into());
+        }
         let features = s.during(wire.get(Op::SimulatorFeatures, &url)).await;
-        out.simulator_features = Some(match features {
+        if let Some(why) = s.facts.ended.clone() {
+            return Some(why);
+        }
+        let features = match features {
             Ok(r) if r.status == 200 => ferro_llsd::from_xml(&r.body)
                 .map(|v| llsd_json(&v))
                 .map_err(|e| format!("not LLSD: {e}")),
             Ok(r) => Err(format!("HTTP {}", r.status)),
             Err(e) => Err(e),
-        });
+        };
+        let error = features.as_ref().err().cloned();
+        out.simulator_features = Some(features);
+        if let Some(error) = error {
+            return Some(error);
+        }
     }
     drop(caps);
 
@@ -592,9 +838,9 @@ async fn connect(
         );
     }
     if let Some(v) = &s.facts.version
-        && ferro_client::GridKind::from_text(v) == ferro_client::GridKind::SecondLife
+        && ferro_client::GridKind::from_text(v).guarded()
     {
-        return Some("refused: the simulator says it is Second Life".into());
+        return Some("refused: the simulator is not confirmed OpenSim (Second Life guard)".into());
     }
     let mut ask = RequestRegionInfo::default();
     ask.agent_data.agent_id = resp.agent_id;
@@ -633,6 +879,15 @@ mod tests {
     }
 
     #[test]
+    fn login_urls_keep_only_the_origin() {
+        assert_eq!(
+            safe_login_value("https://user:pass@example.com/path?token=secret"),
+            "https://example.com"
+        );
+        assert_eq!(safe_login_value("not a URL"), "not a URL");
+    }
+
+    #[test]
     fn the_login_reply_keeps_no_secret() {
         let reply = ferro_llsd::llsd_map! {
             "login" => "true",
@@ -648,7 +903,7 @@ mod tests {
             "inventory-skeleton" => Llsd::Array(vec![Llsd::Undef, Llsd::Undef]),
         };
         let facts = login_facts(&reply);
-        assert_eq!(facts.values["map-server-url"], "http://grid.example:8002/");
+        assert_eq!(facts.values["map-server-url"], "http://grid.example:8002");
         assert_eq!(facts.values["max-agent-groups"], "42");
         assert_eq!(facts.skeleton, 2);
         assert_eq!(facts.seed_scheme, "https");
@@ -678,6 +933,163 @@ mod tests {
         );
         assert_eq!(schemes.len(), 2);
         assert!(!format!("{names:?}{schemes:?}").contains("secret"));
+    }
+
+    fn xmlrpc_response(fields: &[(&str, &str)]) -> String {
+        let mut body =
+            String::from("<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>");
+        for (name, value) in fields {
+            body.push_str(&format!(
+                "<member><name>{name}</name><value><string>{value}</string></value></member>"
+            ));
+        }
+        body.push_str("</struct></value></param></params></methodResponse>");
+        body
+    }
+
+    fn http_response(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut request = Vec::new();
+        let mut expected = None;
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut buf).expect("request");
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+            if let Some(end) = request
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|i| i + 4)
+            {
+                let head = String::from_utf8_lossy(&request[..end]);
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        if name.eq_ignore_ascii_case("content-length") {
+                            value.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                expected = Some(end + length);
+            }
+            if expected.is_some_and(|n| request.len() >= n) {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&request).into_owned()
+    }
+
+    fn scripted_server(
+        responses: Vec<String>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let addr = listener.local_addr().expect("address");
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            for response in responses {
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline, "test server timeout");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("test server accept: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).expect("blocking stream");
+                let request = read_request(&mut stream);
+                seen.lock().expect("requests").push(request);
+                use std::io::Write;
+                stream.write_all(response.as_bytes()).expect("response");
+            }
+        });
+        (format!("http://{addr}/login.cgi"), requests, server)
+    }
+
+    fn login_request(uri: String) -> LoginRequest {
+        LoginRequest {
+            login_uri: uri,
+            username: "Synthetic User".into(),
+            password: "not-a-real-password".into(),
+            start: StartLocation::Last,
+        }
+    }
+
+    fn login_options() -> LoginOptions {
+        LoginOptions {
+            channel: "Ferrobot Grid Survey".into(),
+            version: login::version(),
+            options: vec!["inventory-skeleton".into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn next_method_cannot_choose_an_operation() {
+        let body = xmlrpc_response(&[
+            ("login", "indeterminate"),
+            ("next_url", "/next"),
+            ("next_method", "delete_everything"),
+        ]);
+        let (uri, requests, server) = scripted_server(vec![http_response("200 OK", "", &body)]);
+        let wire = Wire::new("test", Duration::ZERO, Duration::from_secs(2)).expect("wire");
+        let error = login_exchange(&wire, &login_request(uri), &login_options())
+            .await
+            .expect_err("unsupported method");
+        assert!(error.contains("next_method"), "{error}");
+        assert_eq!(wire.calls().len(), 1);
+        server.join().expect("server");
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("login_to_simulator"));
+        assert!(!requests[0].contains("delete_everything"));
+    }
+
+    #[tokio::test]
+    async fn redirects_are_paced_and_recorded() {
+        let redirect = http_response("307 Temporary Redirect", "Location: /next\r\n", "");
+        let refusal = xmlrpc_response(&[
+            ("login", "false"),
+            ("reason", "key"),
+            ("message", "synthetic refusal"),
+        ]);
+        let (uri, requests, server) =
+            scripted_server(vec![redirect, http_response("200 OK", "", &refusal)]);
+        let wire =
+            Wire::new("test", Duration::from_millis(80), Duration::from_secs(2)).expect("wire");
+        let start = Instant::now();
+        let error = login_exchange(&wire, &login_request(uri), &login_options())
+            .await
+            .expect_err("refusal");
+        assert!(error.contains("refused"), "{error}");
+        assert!(start.elapsed() >= Duration::from_millis(70));
+        assert_eq!(wire.calls().len(), 2);
+        assert!(wire.calls().iter().all(|c| c.op == Op::Login));
+        server.join().expect("server");
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| r.contains("login_to_simulator")));
     }
 
     #[test]

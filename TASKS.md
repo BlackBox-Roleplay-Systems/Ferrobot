@@ -611,11 +611,11 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   east edge, both joined back; the overlay's property lines; the owner's ban list in and out;
   the ground raised, lowered and reverted, judged by the region's own LayerData patches. Run on
   four NGC regions (2026-11-18): every step right on Tranquillity's develop
-- 🟡 `land-guard` (an account that does not own it): dividing, joining, terraforming it and a ban
+- 🟡 `land-guard` (an account that does not own it; requires `--allow-dangerous` and one bot): dividing, joining, terraforming it and a ban
   list change in the owner's name (`Faults::claim_agent`) all refused. Run on four NGC regions
   (2026-11-18): all refused; OpenSim's LLUDPServer drops a packet whose AgentData is not the
   circuit's (`Packet.ValidIDs`)
-- 🟡 `land-faults` (what a viewer never sends; may leave the region damaged): found on
+- 🟡 `land-faults` (requires `--allow-dangerous` and one bot; what a viewer never sends; may leave the region damaged): found on
   Tranquillity's develop (2026-11-18): a divide of no land makes a parcel of no land, kept and
   stored; a ModifyLand kept to a parcel that does not exist leaves `TerrainModule`'s lock held
   (`Monitor.Exit` after the `finally`): nobody can terraform again and new arrivals get no ground
@@ -634,7 +634,7 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   a notecard written there read back. Run on two Tranquillity Hypergrid standalones on one host on
   21 November 2026: both fail with `OutboundPermission` at Tranquillity's default (false; the items
   reach the home inventory, their assets stay on the other grid), both pass with it set to true
-- 🟡 `hg-social` (`--hg-region`, `--hg-partner`, `--hg-login-uri`): a Hypergrid visitor's chat, IMs
+- 🟡 `hg-social` (`--hg-region`, `--hg-partner`, `--hg-partner-password-file`, `--hg-login-uri`): a Hypergrid visitor's chat, IMs
   and friendship with a resident of the other grid, IMs between the grids once home, the friendship
   in both grids' buddy lists and online status, its end. Run on two Tranquillity Hypergrid
   standalones on PostgreSQL on 10 December 2026: all right but the end, which reaches only the
@@ -695,8 +695,9 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   localhost with RemoteAdmin, the probe against them
 - 🟡 Grid survey (`ferro-probe survey`, `src/survey/`): a read-only scorecard of an OpenSim grid
   for its owner. Tier 0, no login: grid info (XML and JSON), the login address, the Hypergrid
-  helo, link_region and get_region on the grid's gatekeeper and on gatekeepers named with
-  `--hg`, the certificate on https (valid, dates, self-signed) and http/https mixed. Tier 1,
+  helo, and optionally link_region/get_region with `--allow-link-region` on the grid's gatekeeper
+  and on gatekeepers named with `--hg`, the certificate on https (valid, dates, self-signed) and
+  http/https mixed. Tier 1,
   one ordinary login with the owner's or a visitor's account: the reply's fields, the seed asked
   for the viewer's capability names, SimulatorFeatures, the region handshake, the simulator's
   version, RequestRegionInfo, then the logout. A closed list of HTTP operations and UDP
@@ -710,3 +711,7 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   regions): only with the grid owner's written permission and on a region the owner names for
   it; the extension point is beside `tier0.rs` and `tier1.rs`, behind an option that names the
   permission. Not started
+- 🟡 White-hat probe and input hardening: fail closed on Second Life and ambiguous endpoints,
+  keep the survey read-only by default, separate Hypergrid partner credentials, add fork selectors
+  and owner-action reports, and fix review findings with regression tests. `./scripts/check.sh`
+  passes; validation on an authorized OpenSim grid is still required

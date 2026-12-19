@@ -3,16 +3,15 @@
 //! of `newview/llviewerregion.cpp` (LLViewerRegionImpl::buildCapabilityNames, with
 //! AISAPI::getCapNames' two), from the Second Life viewer's sources at c74c2c9 (2026-11-05).
 
-/// The login options the viewer asks for (god-connect left out: it is for Lindens).
+/// The login options the survey needs (god-connect left out: it is for Lindens). Inventory-meat
+/// options are deliberately omitted: the survey reads skeletons and capabilities, not items.
 pub const LOGIN_OPTIONS: &[&str] = &[
     "inventory-root",
     "inventory-skeleton",
-    "inventory-meat",
     "inventory-skel-targets",
     "inventory-lib-root",
     "inventory-lib-owner",
     "inventory-skel-lib",
-    "inventory-meat-lib",
     "initial-outfit",
     "gestures",
     "display_names",
@@ -177,5 +176,7 @@ mod tests {
         opts.sort_unstable();
         opts.dedup();
         assert_eq!(opts.len(), LOGIN_OPTIONS.len());
+        assert!(!LOGIN_OPTIONS.contains(&"inventory-meat"));
+        assert!(!LOGIN_OPTIONS.contains(&"inventory-meat-lib"));
     }
 }

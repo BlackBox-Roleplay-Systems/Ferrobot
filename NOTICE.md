@@ -44,6 +44,13 @@ a Second Life viewer in Rust, GPL-3.0-or-later. They may have been changed since
 Aurora's code in turn follows the Second Life viewer's sources (Linden Lab,
 LGPL 2.1), as the comments in each file say.
 
+## Code from the Second Life viewer
+
+| Ferrobot | From the viewer | Commit |
+|---|---|---|
+| `crates/client/src/ais.rs` | `indra/newview/llaisapi.cpp`, `indra/llinventory/llinventory.cpp`, `llviewerinventory.cpp`, `llappearancemgr.cpp` | `c74c2c9bcbee16aef25b47487fb3211d4d5fe238` (2026-11-05) |
+| `crates/client/src/ais_api.rs` | `indra/newview/llaisapi.cpp`, including the background fetch and thumbnail upload | `c74c2c9bcbee16aef25b47487fb3211d4d5fe238` (2026-11-05) |
+
 ## Code following SecondBot
 
 [SecondBot](https://github.com/Madpeterz/SecondBot) (C#, GPL-3.0) is rewritten in Rust, not copied:

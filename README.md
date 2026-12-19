@@ -609,7 +609,7 @@ cargo run -p ferro-probe -- --login-uri http://127.0.0.1:8002/ --user "Test User
 | `vanish` | stops without a logout and sends nothing, then logs in again once the region has timed it out (75 s): the login must work at once |
 | `hypergrid` | to a region of another grid (`--hg-region host:port:Region`, through that grid's gatekeeper), a teleport inside it, over the border to its neighbour (`--hg-near`) and back, home through the other grid's map (`host:port:Home`, the home grid's address from `--login-uri`), then the home grid's own teleports; needs a second grid with Hypergrid on, so not in `all` |
 | `hg-content` | content made on another grid, used at home: at a region of another grid (`--hg-region`) the bot makes a box and takes it into its inventory and writes a notecard, goes home, then rezzes the box and reads the notecard. Both pass only if the other grid sent the content home (Tranquillity: `[HGInventoryAccessModule] OutboundPermission = true` there); needs a second grid with Hypergrid on, so not in `all` |
-| `hg-social` | IMs and a friendship across two grids: a resident of the other grid (`--hg-partner "First Last"`, the bot's password, logged in through `--hg-login-uri` at the `--hg-region` region) and the bot, visiting there, hear each other's local chat and IM each other; the local offers friendship, the visitor accepts and each sees the other online. Home again, the home grid asks the bot to confirm the friendship made away (accepted), then IMs go between the grids both ways. Both log in again: each buddy list has the friend of the other grid, online; the partner's logout and login are seen from home. The bot ends the friendship from home: the partner must be told, and neither next login may list it. Whatever is left on either side is ended last (`hg-cleanup-friendship`), so that the next run starts clean. One bot; no RemoteAdmin (the partner's account is the other grid's own); not in `all` |
+| `hg-social` | IMs and a friendship across two grids: a resident of the other grid (`--hg-partner "First Last"`, its own `--hg-partner-password-file`, logged in through `--hg-login-uri` at the `--hg-region` region) and the bot, visiting there, hear each other's local chat and IM each other; the local offers friendship, the visitor accepts and each sees the other online. Home again, the home grid asks the bot to confirm the friendship made away (accepted), then IMs go between the grids both ways. Both log in again: each buddy list has the friend of the other grid, online; the partner's logout and login are seen from home. The bot ends the friendship from home: the partner must be told, and neither next login may list it. Whatever is left on either side is ended last (`hg-cleanup-friendship`), so that the next run starts clean. One bot; no RemoteAdmin (the partner's account is the other grid's own); not in `all` |
 | `kick` | the region console's `kick user` with a message, run through RemoteAdmin, then the same with `--force`: the bot must be told the operator's message, the home region and the neighbour (its child agent) must let the agent go, and the next login must work at once; needs `--remote-admin-password-file` with `admin_console_command` and `admin_get_agents` among the region's `enabled_methods` |
 | `bake` | server-side baking: the login's bake and one asked for, every bake fetched through the region (ViewerAsset) and from the login's `agent_appearance_service`, in the home region, the neighbour and after a new login; needs a region with `[Appearance] ServerSideBaking = true`, so not in `all` |
 | `bom` | a test outfit of the probe's own textures (`crates/probe/fixtures`): a Universal layer painting the left arm, left leg and aux 1-3, and a skirt; worn, every channel baked and served, kept through teleports to the neighbour and back, cleared when taken off, the old bakes kept; needs server-side baking, so not in `all` |
@@ -629,6 +629,10 @@ same password; `--stagger` sets the time between their logins (250 ms, 0 for all
 Each bot teleports to its own spot, 5 m from the next, around the scenario's (on a north-south
 line, for a crossing's start), so bots don't land on each other and get judged DRIFTED for being
 pushed aside; the first bot keeps the scenario's spot. `--same-spot` sends them all to the same one.
+`land-guard` and `land-faults` also require `--allow-dangerous`, which confirms the grid owner's
+authorization for those deliberate mutations, and exactly one bot. The Hypergrid partner uses its
+own `--hg-partner-password-file`, never the primary bot's password. Official Second Life endpoints
+are refused before any probe traffic.
 `--help` lists the options. The passwords are read from files, never from the command line.
 RemoteAdmin is for a local test grid only: on OpenSim it is the `[RemoteAdmin]` section, with
 `access_ip_addresses = 127.0.0.1`.
@@ -640,8 +644,13 @@ missing, broken, or behind the newest release, each with its evidence. Without a
 reads only what any visitor's viewer is shown (grid info, the login address, the Hypergrid
 gatekeeper, the certificate). With an account it makes one ordinary login and logout: the
 capabilities granted, SimulatorFeatures, the region's handshake and the simulator's version.
-It changes nothing on the grid, paces its requests, and stops at the first refusal. Second Life
-is refused before any traffic.
+It changes nothing on the grid by default, paces its requests, and stops at the first refusal.
+`--allow-link-region` explicitly permits the state-changing `link_region` check for an authorized
+grid. Use `--platform NAME` or `platform = NAME` in a grids file to identify a fork explicitly when
+its version string is ambiguous. Each scorecard includes **Owner actions**: version upgrades,
+release-candidate evaluation, configuration fixes, and code fixes to investigate, based on the
+observed evidence rather than unsupported vulnerability claims. Second Life is refused before any
+traffic.
 
 ```bash
 # the password in a file only you can read, passed by its path
