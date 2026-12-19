@@ -12,6 +12,10 @@ use uuid::Uuid;
 /// The first region's id, as the gatekeeper gives it.
 pub const REGION_ID: Uuid = Uuid::from_u128(0x2e61_0000);
 
+pub(crate) fn region_id(index: usize) -> Uuid {
+    Uuid::from_u128(0x2e61_0000 + index as u128)
+}
+
 /// The grid info fields: the configured ones, with `login` and `gatekeeper` filled in from the
 /// grid's address unless the configuration names them.
 pub fn grid_info(shared: &Shared) -> Vec<(String, String)> {
@@ -81,49 +85,60 @@ pub fn gatekeeper(shared: &Arc<Shared>, body: &[u8]) -> Response {
         return Response::status(400);
     };
     shared.state().gatekeeper_calls.push(method.clone());
-    let region = &shared.regions[crate::FIRST_REGION];
     let mut r = Map::new();
     let text = |s: String| Llsd::String(s);
     match method.as_str() {
         // GatekeeperService.LinkRegion: "" or a region's name; an unknown name fails
         "link_region" => {
             let name = p["region_name"].as_str();
-            if !name.is_empty() && !name.eq_ignore_ascii_case(&region.name) {
+            let index = shared
+                .regions
+                .iter()
+                .position(|region| name.is_empty() || name.eq_ignore_ascii_case(&region.name));
+            let Some(index) = index else {
                 r.insert("result".into(), text("False".into()));
                 r.insert("message".into(), text("region not found".into()));
-            } else {
-                r.insert("result".into(), text("True".into()));
-                r.insert("uuid".into(), text(REGION_ID.to_string()));
-                r.insert("handle".into(), text(region.handle().to_string()));
-                r.insert("region_image".into(), text(String::new()));
-                r.insert("external_name".into(), text(region.name.clone()));
-                r.insert("size_x".into(), text("256".into()));
-                r.insert("size_y".into(), text("256".into()));
-            }
+                return Response::new(200, "text/xml", xmlrpc::response(&Llsd::Map(r)));
+            };
+            let region = &shared.regions[index];
+            r.insert("result".into(), text("True".into()));
+            r.insert("uuid".into(), text(region_id(index).to_string()));
+            r.insert("handle".into(), text(region.handle().to_string()));
+            r.insert("region_image".into(), text(String::new()));
+            r.insert("external_name".into(), text(region.name.clone()));
+            r.insert("size_x".into(), text("256".into()));
+            r.insert("size_y".into(), text("256".into()));
         }
         "get_region" => {
-            if p["region_uuid"].as_str() != REGION_ID.to_string() {
+            let id = p["region_uuid"].as_str();
+            let index = shared
+                .regions
+                .iter()
+                .enumerate()
+                .position(|(index, _)| region_id(index).to_string() == id);
+            let Some(index) = index else {
                 r.insert("result".into(), text("False".into()));
                 r.insert("message".into(), text("region not found".into()));
-            } else {
-                r.insert("result".into(), text("True".into()));
-                r.insert("uuid".into(), text(REGION_ID.to_string()));
-                r.insert("x".into(), text(region.x.to_string()));
-                r.insert("y".into(), text(region.y.to_string()));
-                r.insert("size_x".into(), text("256".into()));
-                r.insert("size_y".into(), text("256".into()));
-                r.insert("region_name".into(), text(region.name.clone()));
-                r.insert("hostname".into(), text(region.addr.ip().to_string()));
-                r.insert(
-                    "http_port".into(),
-                    text(shared.http_addr.port().to_string()),
-                );
-                r.insert("internal_port".into(), text(region.addr.port().to_string()));
-                r.insert(
-                    "server_uri".into(),
-                    text(format!("http://{}/", shared.http_addr)),
-                );
-            }
+                return Response::new(200, "text/xml", xmlrpc::response(&Llsd::Map(r)));
+            };
+            let region = &shared.regions[index];
+            r.insert("result".into(), text("True".into()));
+            r.insert("uuid".into(), text(region_id(index).to_string()));
+            r.insert("x".into(), text(region.x.to_string()));
+            r.insert("y".into(), text(region.y.to_string()));
+            r.insert("size_x".into(), text("256".into()));
+            r.insert("size_y".into(), text("256".into()));
+            r.insert("region_name".into(), text(region.name.clone()));
+            r.insert("hostname".into(), text(region.addr.ip().to_string()));
+            r.insert(
+                "http_port".into(),
+                text(shared.http_addr.port().to_string()),
+            );
+            r.insert("internal_port".into(), text(region.addr.port().to_string()));
+            r.insert(
+                "server_uri".into(),
+                text(format!("http://{}/", shared.http_addr)),
+            );
         }
         _ => return Response::status(404),
     }

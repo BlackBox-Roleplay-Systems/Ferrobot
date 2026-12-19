@@ -62,6 +62,8 @@ pub struct Probe {
     /// The bot's account.
     user: String,
     password: String,
+    /// The Hypergrid partner's separate credential, when configured.
+    hg_partner_password: Option<String>,
     http: reqwest::Client,
     admin: Option<Arc<Admin>>,
     /// Region handles by name, looked up once: a map lookup is not part of a teleport's time.
@@ -73,6 +75,8 @@ pub struct Probe {
     seed: u64,
     /// Steps are not told (logins tried while a region is down).
     quiet: bool,
+    /// A Hypergrid return failed; do not run more scenarios on the foreign grid.
+    stranded: bool,
 }
 
 /// A bot logged in: its client and its session.
@@ -88,6 +92,7 @@ impl Probe {
         index: usize,
         user: String,
         password: String,
+        hg_partner_password: Option<String>,
         http: reqwest::Client,
         admin: Option<Arc<Admin>>,
         json: Option<Arc<Mutex<std::fs::File>>>,
@@ -101,6 +106,7 @@ impl Probe {
             index,
             user,
             password,
+            hg_partner_password,
             http,
             admin,
             handles: HashMap::new(),
@@ -109,19 +115,21 @@ impl Probe {
             round: 0,
             seed,
             quiet: false,
+            stranded: false,
         }
     }
 
     /// One round: a fresh login, the scenarios, the logout.
     pub async fn round(&mut self, round: u32) {
         self.round = round;
+        self.stranded = false;
         let Some(mut on) = self.login("login").await else {
             return;
         };
         // the regions settle the arrival (child agents, appearance) before the first teleport
         tokio::time::sleep(Duration::from_secs(3)).await;
         for scenario in self.opts.scenarios.clone() {
-            if !on.client.state().online {
+            if self.stranded || !on.client.state().online {
                 break;
             }
             // these end the bot's session and give back the next one
@@ -171,13 +179,29 @@ impl Probe {
         region: &str,
     ) -> Option<Online> {
         let (client, mut network) = Client::new(self.http.clone());
+        client.set_opensim_only(true);
         // main refused Second Life already; the client's guard keeps its faults off there too
         client.set_grid(ferro_client::GridKind::from_login_uri(login_uri));
         network.set_neighbours(self.opts.neighbours);
         let mut events = client.subscribe();
-        let mut req = self.login_request_for(user, region);
-        req.login_uri = login_uri.to_owned();
         let t = Instant::now();
+        let password = if self.opts.hg_partner.as_deref() == Some(user) {
+            self.hg_partner_password.clone()
+        } else {
+            Some(self.password.clone())
+        };
+        let Some(password) = password else {
+            self.emit(
+                &client,
+                what,
+                false,
+                t,
+                "missing the Hypergrid partner password".into(),
+            );
+            return None;
+        };
+        let mut req = self.login_request_for(user, region, &password);
+        req.login_uri = login_uri.to_owned();
         let resp = match login::login(&self.http, &req).await {
             Ok(resp) => resp,
             Err(e) => {
@@ -185,6 +209,13 @@ impl Probe {
                 return None;
             }
         };
+        if client.grid().guarded()
+            || ferro_client::GridKind::from_url(&resp.seed_capability).guarded()
+        {
+            let note = "refused: the login response is not on an OpenSim grid".to_owned();
+            self.emit(&client, what, false, t, note.clone());
+            return None;
+        }
         let (stop, stop_rx) = watch::channel(false);
         let session = tokio::spawn(async move { network.session(&resp, stop_rx).await });
         let arrived = tokio::time::timeout(LOGIN_WAIT, async {
@@ -221,17 +252,17 @@ impl Probe {
 
     /// The bot's login, at its own spot in the home region's middle.
     fn login_request(&self) -> LoginRequest {
-        self.login_request_for(&self.user, &self.opts.home)
+        self.login_request_for(&self.user, &self.opts.home, &self.password)
     }
 
-    /// An account's login with the bot's password, at the home region's middle (the bot's own
-    /// spot there: its partner logs in beside it).
-    fn login_request_for(&self, user: &str, region: &str) -> LoginRequest {
+    /// An account's login at the home region's middle (the bot's own spot there: its partner logs
+    /// in beside it).
+    fn login_request_for(&self, user: &str, region: &str, password: &str) -> LoginRequest {
         let at = self.at(Vec3::new(128.0, 128.0, 30.0));
         LoginRequest {
             login_uri: self.opts.login_uri.clone(),
             username: user.to_owned(),
-            password: self.password.clone(),
+            password: password.to_owned(),
             start: StartLocation::Region {
                 name: region.to_owned(),
                 x: at.x as u32,
@@ -1070,6 +1101,30 @@ where
 }
 
 /// Wait until `done`, at most `wait`.
+/// Like [`poll`], but a query error aborts the check instead of looking like an empty answer.
+async fn poll_result<T, F, Fut>(
+    wait: Duration,
+    every: Duration,
+    mut look: F,
+) -> Result<Option<T>, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>, String>>,
+{
+    let t = Instant::now();
+    loop {
+        match look().await {
+            Ok(Some(value)) => return Ok(Some(value)),
+            Ok(None) => {}
+            Err(error) => return Err(error),
+        }
+        if t.elapsed() >= wait {
+            return Ok(None);
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
 async fn wait_for(wait: Duration, done: impl Fn() -> bool) -> bool {
     let t = Instant::now();
     while !done() {

@@ -9,7 +9,7 @@ use crate::State;
 use crate::http::Response;
 use crate::inventory::{Folder, Item};
 use ferro_llsd::{Llsd, Map, from_xml, to_xml};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// What AIS keeps besides the inventory itself.
@@ -19,8 +19,8 @@ pub struct AisState {
     versions: HashMap<Uuid, i32>,
     /// Thumbnail and favorite, by item or folder.
     meta: HashMap<Uuid, (Uuid, bool)>,
-    /// Receipts: tid to (the request, the reply).
-    receipts: HashMap<Uuid, (String, u16, Vec<u8>)>,
+    /// Receipts: (owner, tid) to (the complete request, the reply).
+    receipts: HashMap<(Uuid, Uuid), (String, u16, Vec<u8>)>,
 }
 
 impl AisState {
@@ -56,31 +56,40 @@ pub fn handle(state: &mut State, owner: Uuid, method: &str, rest: &str, body: &[
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let mut tid = None;
     let mut depth = 0;
+    let mut children = None;
     for kv in query.split('&') {
         match kv.split_once('=') {
             Some(("tid", v)) => tid = Uuid::parse_str(v.split(',').next().unwrap_or("")).ok(),
             Some(("depth", v)) => depth = v.parse().unwrap_or(0),
+            Some(("children", v)) => {
+                children = Some(
+                    v.split(',')
+                        .filter_map(|id| Uuid::parse_str(id).ok())
+                        .collect::<HashSet<_>>(),
+                );
+            }
             _ => {}
         }
     }
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let mutation = method != "GET";
     if mutation && let Some(tid) = tid {
-        let request = format!("{method} {path} {}", String::from_utf8_lossy(body));
-        if let Some((seen, status, bytes)) = state.ais.receipts.get(&tid) {
+        let key = (owner, tid);
+        let request = format!("{method} {rest} {}", String::from_utf8_lossy(body));
+        if let Some((seen, status, bytes)) = state.ais.receipts.get(&key) {
             if *seen != request {
                 return error(409, "transaction already used");
             }
             return Response::new(*status, "application/llsd+xml", bytes.clone());
         }
-        let resp = dispatch(state, owner, method, &parts, depth, body);
+        let resp = dispatch(state, owner, method, &parts, depth, body, children.as_ref());
         state
             .ais
             .receipts
-            .insert(tid, (request, resp.status, resp.body.clone()));
+            .insert(key, (request, resp.status, resp.body.clone()));
         return resp;
     }
-    dispatch(state, owner, method, &parts, depth, body)
+    dispatch(state, owner, method, &parts, depth, body, children.as_ref())
 }
 
 fn dispatch(
@@ -90,6 +99,7 @@ fn dispatch(
     parts: &[&str],
     depth: i32,
     body: &[u8],
+    children: Option<&HashSet<Uuid>>,
 ) -> Response {
     let id = |s: &str| Uuid::parse_str(s).ok();
     match (method, parts) {
@@ -98,7 +108,13 @@ fn dispatch(
             None => error(404, "no such item"),
         },
         ("GET", ["category", c, "children"]) => match id(c).and_then(|c| find_folder(state, c)) {
-            Some(f) => reply(category_llsd(state, &f, owner, depth.clamp(0, MAX_DEPTH))),
+            Some(f) => reply(category_llsd_subset(
+                state,
+                &f,
+                owner,
+                depth.clamp(0, MAX_DEPTH),
+                children,
+            )),
             None => error(404, "no such category"),
         },
         ("POST", ["category", c]) => match id(c).and_then(|c| find_folder(state, c)) {
@@ -266,6 +282,23 @@ fn item_llsd(state: &State, i: &Item, owner: Uuid) -> Llsd {
     }
     meta(state, &mut m, i.id);
     Llsd::Map(m)
+}
+
+fn category_llsd_subset(
+    state: &State,
+    folder: &Folder,
+    owner: Uuid,
+    depth: i32,
+    children: Option<&HashSet<Uuid>>,
+) -> Llsd {
+    let mut value = category_llsd(state, folder, owner, depth);
+    if let Some(children) = children
+        && let Llsd::Map(root) = &mut value
+        && let Some(Llsd::Map(children_map)) = root.get_mut("children")
+    {
+        children_map.retain(|id, _| Uuid::parse_str(id).is_ok_and(|id| children.contains(&id)));
+    }
+    value
 }
 
 /// A folder; with its contents (all three collections, as the viewer needs to count them) when

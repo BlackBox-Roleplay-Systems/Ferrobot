@@ -3357,6 +3357,7 @@ impl Probe {
                 )
                 .await
             {
+                self.stranded = true;
                 return Some(on);
             }
             tokio::time::sleep(Duration::from_secs(5)).await;

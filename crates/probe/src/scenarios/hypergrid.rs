@@ -126,6 +126,7 @@ impl Probe {
                 t,
                 format!("still on the other grid; online {}", st.online),
             );
+            self.stranded = true;
             return;
         }
         tokio::time::sleep(SETTLE).await;

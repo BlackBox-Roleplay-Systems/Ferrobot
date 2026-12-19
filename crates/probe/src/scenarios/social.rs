@@ -5,7 +5,6 @@
 
 use super::{Online, Probe, poll};
 use ferro_client::events::{chat_type, dialog};
-use ferro_client::inventory::InvItem;
 use ferro_client::{Client, Event};
 use glam::Vec3;
 use std::time::{Duration, Instant};
@@ -466,18 +465,25 @@ impl Probe {
         .is_some();
         // the receiver's copy: the one the offer names, else one of that name anywhere
         let named = offered_item(&offer.binary_bucket).map(|(_, id)| id);
-        let found: Option<InvItem> = poll(MESSAGE_WAIT, Duration::from_millis(500), || async {
+        let found = match super::poll_result(MESSAGE_WAIT, Duration::from_millis(500), || async {
             if let Some(id) = named
                 && let Ok(Some(i)) = partner.inventory_item(id).await
             {
-                return Some(i);
+                return Ok(Some(i));
             }
-            super::hg_content::all_items(partner)
-                .await
+            let items = super::hg_content::all_items(partner).await?;
+            Ok(items
                 .into_values()
-                .find(|i| i.name == name && i.asset_type == i32::from(AT_NOTECARD))
+                .find(|i| i.name == name && i.asset_type == i32::from(AT_NOTECARD)))
         })
-        .await;
+        .await
+        {
+            Ok(found) => found,
+            Err(e) => {
+                self.emit(partner, "soc-give-accept", false, t, e);
+                return;
+            }
+        };
         let read = match &found {
             Some(i) => partner
                 .read_notecard(i, "")

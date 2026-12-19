@@ -41,6 +41,10 @@ async fn main() -> ExitCode {
         eprintln!("{why}");
         return ExitCode::from(2);
     }
+    if let Some(why) = opts.dangerous_refusal() {
+        eprintln!("{why}");
+        return ExitCode::from(2);
+    }
     let Some(password) = secret(&opts.password_file, "--password-file") else {
         return ExitCode::from(2);
     };
@@ -78,6 +82,13 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let hg_partner_password = match &opts.hg_partner_password_file {
+        Some(path) => secret(path, "--hg-partner-password-file"),
+        None => None,
+    };
+    if opts.hg_partner.is_some() && hg_partner_password.is_none() {
+        return ExitCode::from(2);
+    }
     let mut bots = tokio::task::JoinSet::new();
     for (k, user) in users.into_iter().enumerate() {
         let mut probe = scenarios::Probe::new(
@@ -85,6 +96,7 @@ async fn main() -> ExitCode {
             k,
             user,
             password.clone(),
+            hg_partner_password.clone(),
             http.clone(),
             admin.clone(),
             json.clone(),

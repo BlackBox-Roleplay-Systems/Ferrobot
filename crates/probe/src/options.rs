@@ -25,6 +25,7 @@ ferro-probe: teleports and crossings against real regions, timed and judged
   --stagger MS          milliseconds between the bots' logins (250); 0 logs them in at once
   --same-spot           every bot teleports to the same spots (with --bots, each bot otherwise
                         has its own, 5 m apart, so bots don't land on each other)
+  --allow-dangerous     confirm owner authorization for land-guard and land-faults (one bot only)
   --remote-admin-password-file FILE
                         the grid's RemoteAdmin password (OpenSim, at the login address): creates
                         the other bots' accounts and the partner's (group-admin, social),
@@ -45,8 +46,10 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         gatekeeper and name (host:port:Region); the bot goes there and comes back
                         home through it
   --hg-near REGION      hypergrid: that region's neighbour to the east, crossed into and back
-  --hg-partner NAME     hg-social: an account of the other grid (\"First Last\"), the same
-                        password as --user; it logs in to the --hg-region region
+  --hg-partner NAME     hg-social: an account of the other grid (\"First Last\"); it logs in to
+                        the --hg-region region
+  --hg-partner-password-file FILE
+                        the Hypergrid partner's own password file (required with --hg-partner)
   --hg-login-uri URI    hg-social: the other grid's login address
   --partner-home REGION group-admin: the region the second avatar logs in to (default --home);
                         another region server's, to see a change reach a region it was not made on
@@ -71,6 +74,8 @@ pub struct Options {
     pub stagger: u64,
     /// Every bot teleports to the same spots; otherwise each has its own (spread.rs).
     pub same_spot: bool,
+    /// Explicit confirmation of owner authorization for deliberately destructive scenarios.
+    pub allow_dangerous: bool,
     pub admin_password_file: Option<PathBuf>,
     /// RemoteAdmin's address, when it is not the login address (a grid's region server).
     pub admin_uri: Option<String>,
@@ -80,8 +85,10 @@ pub struct Options {
     pub hg_region: Option<String>,
     /// Its neighbour to the east, on that grid.
     pub hg_near: Option<String>,
-    /// hg-social's partner: an account of the other grid, with the bot's password.
+    /// hg-social's partner: an account of the other grid.
     pub hg_partner: Option<String>,
+    /// The Hypergrid partner's own password file; never the primary bot's password.
+    pub hg_partner_password_file: Option<PathBuf>,
     /// The other grid's login address, for the partner.
     pub hg_login_uri: Option<String>,
     /// The group-admin scenario's second avatar logs in here; `home` when unset.
@@ -228,6 +235,7 @@ impl Options {
             bots: 1,
             stagger: 250,
             same_spot: false,
+            allow_dangerous: false,
             admin_password_file: None,
             admin_uri: None,
             land_at: (16.0, 16.0),
@@ -235,6 +243,7 @@ impl Options {
             hg_region: None,
             hg_near: None,
             hg_partner: None,
+            hg_partner_password_file: None,
             hg_login_uri: None,
             partner_home: None,
         };
@@ -308,10 +317,12 @@ impl Options {
                     }
                     o.hg_partner = Some(v.trim().to_owned());
                 }
+                "--hg-partner-password-file" => o.hg_partner_password_file = Some(value()?.into()),
                 "--hg-login-uri" => o.hg_login_uri = Some(value()?),
                 "--partner-home" => o.partner_home = Some(value()?),
                 "--no-neighbours" => o.neighbours = false,
                 "--same-spot" => o.same_spot = true,
+                "--allow-dangerous" => o.allow_dangerous = true,
                 "--json" => o.json = Some(value()?.into()),
                 "-h" | "--help" => return Err(String::new()),
                 _ => return Err(format!("unknown option: {arg}")),
@@ -325,6 +336,9 @@ impl Options {
         }
         if o.scenarios.is_empty() {
             return Err("--scenarios: none given".into());
+        }
+        if o.hg_partner.is_some() && o.hg_partner_password_file.is_none() {
+            return Err("--hg-partner needs --hg-partner-password-file".into());
         }
         if o.scenarios.contains(&Scenario::Restart) && o.admin_password_file.is_none() {
             return Err("--scenarios restart needs --remote-admin-password-file".into());
@@ -400,6 +414,28 @@ impl Options {
                 .chain(self.hg_login_uri.as_deref()),
         )
     }
+
+    /// Deliberately destructive scenarios need an explicit authorization confirmation and must
+    /// not share land rectangles between bots.
+    pub fn dangerous_refusal(&self) -> Option<String> {
+        let destructive = self
+            .scenarios
+            .iter()
+            .any(|scenario| matches!(scenario, Scenario::LandGuard | Scenario::LandFaults));
+        if !destructive {
+            return None;
+        }
+        if !self.allow_dangerous {
+            return Some(
+                "refused: land-guard and land-faults need --allow-dangerous to confirm owner authorization"
+                    .into(),
+            );
+        }
+        if self.bots != 1 {
+            return Some("refused: land-guard and land-faults require exactly one bot".into());
+        }
+        None
+    }
 }
 
 pub fn hg_region_name(address: &str) -> Option<&str> {
@@ -473,13 +509,23 @@ mod tests {
             "hg-social",
         ];
         let region = ["--hg-region", "172.17.0.1:9700:Cedar"];
-        let partner = ["--hg-partner", "Bravo Friend"];
+        let partner = [
+            "--hg-partner",
+            "Bravo Friend",
+            "--hg-partner-password-file",
+            "partner-pw",
+        ];
         let login = ["--hg-login-uri", "http://172.17.0.1:9700/"];
         let with = |more: &[&[&str]]| parse(&[&base[..], &more.concat()].concat());
         assert!(with(&[]).is_err(), "nothing of the other grid");
         assert!(with(&[&partner, &login]).is_err(), "no --hg-region");
         assert!(with(&[&region, &login]).is_err(), "no --hg-partner");
         assert!(with(&[&region, &partner]).is_err(), "no --hg-login-uri");
+        let no_password = ["--hg-partner", "Bravo Friend"];
+        assert!(
+            with(&[&region, &no_password, &login]).is_err(),
+            "no partner password file"
+        );
         let o = with(&[&region, &partner, &login]).expect("options");
         assert_eq!(o.scenarios, vec![Scenario::HgSocial]);
         assert_eq!(o.hg_partner.as_deref(), Some("Bravo Friend"));
@@ -508,6 +554,8 @@ mod tests {
             "local",
             "--hg-partner",
             "Bravo Friend",
+            "--hg-partner-password-file",
+            "partner-pw",
         ])
         .expect("options");
         assert_eq!(o.hg_login_uri, None);
@@ -636,6 +684,29 @@ mod tests {
         assert!(!o.same_spot);
         let o = parse(&["--user", "u", "--password-file", "pw", "--same-spot"]).expect("options");
         assert!(o.same_spot);
+    }
+
+    #[test]
+    fn destructive_scenarios_need_authorization_and_one_bot() {
+        let base = || {
+            parse(&[
+                "--user",
+                "u",
+                "--password-file",
+                "pw",
+                "--scenarios",
+                "land-guard",
+            ])
+            .expect("options")
+        };
+        assert!(base().dangerous_refusal().is_some());
+        let mut authorized = base();
+        authorized.allow_dangerous = true;
+        assert!(authorized.dangerous_refusal().is_none());
+        authorized.bots = 2;
+        assert!(authorized.dangerous_refusal().is_some());
+        let ordinary = parse(&["--user", "u", "--password-file", "pw"]).expect("options");
+        assert!(ordinary.dangerous_refusal().is_none());
     }
 
     #[test]

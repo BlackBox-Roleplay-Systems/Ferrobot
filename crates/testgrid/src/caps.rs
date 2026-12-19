@@ -147,9 +147,8 @@ pub async fn handle(
             llsd_reply(&Llsd::Map(m))
         }
         ("scriptuploader", "POST") => {
-            // a script saved into an object is compiled: a source with "ERROR" in it fails, as
-            // OpenSim answers (compiled false, the errors); one saved to the inventory is only
-            // stored, its answer without "compiled"
+            // A script saved into an object is compiled: the explicit fixture marker requests a
+            // compile failure. One saved to the inventory is only stored, without "compiled".
             let task = query.contains("task=1");
             let item: uuid::Uuid = query
                 .split('&')
@@ -157,7 +156,7 @@ pub async fn handle(
                 .and_then(|i| i.parse().ok())
                 .unwrap_or_default();
             let source = String::from_utf8_lossy(body).into_owned();
-            let failed = source.contains("ERROR");
+            let failed = source.contains("__COMPILE_ERROR__");
             shared.saw(Seen::ScriptSaved { item, task, source });
             let mut m = Map::new();
             m.insert("state".into(), "complete".into());

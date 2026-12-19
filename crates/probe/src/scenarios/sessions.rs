@@ -22,6 +22,7 @@ impl Probe {
     pub(super) async fn abandoned_login(&mut self, on: Online) -> Option<Online> {
         self.logout(on).await;
         let (client, _network) = Client::new(self.http.clone());
+        client.set_opensim_only(true);
         let t = Instant::now();
         match login::login(&self.http, &self.login_request()).await {
             Ok(_) => self.emit(

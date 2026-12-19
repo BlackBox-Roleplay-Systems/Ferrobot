@@ -315,9 +315,8 @@ impl Region {
         h.region_info3.product_name = str_field("Estate / Full Region");
         // the bot manages the first region's estate, not the second's
         h.region_info.is_estate_manager = self.index == 0;
-        h.region_info2.region_id = Uuid::from_u128(0x2e61_0000 + self.index as u128);
+        h.region_info2.region_id = crate::public::region_id(self.index);
         h.region_info.water_height = 20.0;
-        h.region_info2.region_id = Uuid::new_v4();
         if let Some(protocols) = self.shared.cfg.region_protocols {
             h.region_info4 = vec![region_handshake::RegionInfo4 {
                 region_flags_extended: 0,
@@ -905,6 +904,16 @@ impl Region {
             }
         } else if id == ParcelAccessListUpdate::ID {
             if let Ok(m) = pkt.decode::<ParcelAccessListUpdate>() {
+                let authenticated = self.clients.get(&from).is_some_and(|client| {
+                    client.session_id == m.agent_data.session_id
+                        && m.agent_data.agent_id == self.shared.agent_id
+                });
+                if !authenticated {
+                    log::warn!(
+                        "testgrid region: rejected a parcel access update for another agent"
+                    );
+                    return false;
+                }
                 let ids: Vec<Uuid> = m
                     .list
                     .iter()

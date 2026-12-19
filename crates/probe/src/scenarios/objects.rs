@@ -38,14 +38,11 @@ fn is_hand(point: u8) -> bool {
     matches!(point, 5 | 6)
 }
 
-/// The root object of this key, when the bot knows of it.
-pub(super) async fn root(client: &Client, id: Uuid) -> Option<Root> {
-    client
-        .root_objects()
-        .await
-        .ok()?
-        .into_iter()
-        .find(|r| r.full_id == id)
+/// The root object of this key, when the bot knows of it. A failed query is an error, not an
+/// empty region.
+pub(super) async fn root(client: &Client, id: Uuid) -> Result<Option<Root>, String> {
+    let objects = client.root_objects().await.map_err(|e| e.to_string())?;
+    Ok(objects.into_iter().find(|r| r.full_id == id))
 }
 
 /// A system folder of the root, by its preferred type.
@@ -60,13 +57,13 @@ pub(super) async fn system_folder(client: &Client, kind: i32) -> Option<Uuid> {
         .map(|f| f.id)
 }
 
-/// The keys of the items in a folder; empty when it does not come.
-pub(super) async fn item_keys(client: &Client, folder: Uuid) -> HashSet<Uuid> {
-    client
+/// The keys of the items in a folder. A failed fetch is an error, not an empty snapshot.
+pub(super) async fn item_keys(client: &Client, folder: Uuid) -> Result<HashSet<Uuid>, String> {
+    let contents = client
         .folder_contents(folder)
         .await
-        .map(|c| c.items.into_iter().map(|i| i.id).collect())
-        .unwrap_or_default()
+        .map_err(|e| e.to_string())?;
+    Ok(contents.items.into_iter().map(|i| i.id).collect())
 }
 
 /// An item of this asset type in `folder` that was not among `before`, polled for `wait`.
@@ -76,15 +73,16 @@ pub(super) async fn new_item_in(
     before: &HashSet<Uuid>,
     asset_type: i32,
     wait: Duration,
-) -> Option<InvItem> {
-    poll(wait, Duration::from_millis(500), || async {
-        client
+) -> Result<Option<InvItem>, String> {
+    super::poll_result(wait, Duration::from_millis(500), || async {
+        let contents = client
             .folder_contents(folder)
             .await
-            .ok()?
+            .map_err(|e| e.to_string())?;
+        Ok(contents
             .items
             .into_iter()
-            .find(|i| !before.contains(&i.id) && i.asset_type == asset_type)
+            .find(|i| !before.contains(&i.id) && i.asset_type == asset_type))
     })
     .await
 }
@@ -104,37 +102,39 @@ pub(super) async fn new_box(client: &Client, at: Vec3) -> Result<Root, String> {
         .await
         .map_err(|e| e.to_string())?;
     new_root_near(client, &before, at, Duration::from_secs(10))
-        .await
+        .await?
         .ok_or_else(|| "no box of the bot's came".into())
 }
 
-/// A root object of the bot's near `at`, not among `before`.
+/// A root object of the bot's near `at`, not among `before`. Ambiguous or failed queries are
+/// errors rather than permission to choose an arbitrary object.
 async fn new_root_near(
     client: &Client,
     before: &HashSet<Uuid>,
     at: Vec3,
     wait: Duration,
-) -> Option<Root> {
+) -> Result<Option<Root>, String> {
     let me = client.state().agent_id;
-    poll(wait, Duration::from_millis(200), || async {
+    super::poll_result(wait, Duration::from_millis(200), || async {
         let near: Vec<Root> = client
             .root_objects()
             .await
-            .ok()?
+            .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|r| !before.contains(&r.full_id) && r.position.distance(at) < 3.0)
             .collect();
+        if near.len() > 1 {
+            return Err("multiple new objects matched; refusing to choose one".into());
+        }
         if near.is_empty() {
-            return None;
+            return Ok(None);
         }
         let keys = near.iter().map(|r| r.full_id).collect();
         let _ = client.learn_objects(keys, Duration::from_secs(3)).await;
-        client
-            .root_objects()
-            .await
-            .ok()?
+        let objects = client.root_objects().await.map_err(|e| e.to_string())?;
+        Ok(objects
             .into_iter()
-            .find(|r| near.iter().any(|n| n.full_id == r.full_id) && r.owner == me)
+            .find(|r| near.iter().any(|n| n.full_id == r.full_id) && r.owner == me))
     })
     .await
 }
@@ -150,27 +150,37 @@ async fn worn_point(client: &Client, item: Uuid) -> Option<u8> {
         .map(|w| w.point)
 }
 
-/// Wait until the object is gone from the region.
-async fn gone(client: &Client, id: Uuid, wait: Duration) -> bool {
-    poll(wait, Duration::from_millis(200), || async {
-        root(client, id).await.is_none().then_some(())
+/// Wait until the object is gone from the region. A failed query never counts as proof of deletion.
+async fn gone(client: &Client, id: Uuid, wait: Duration) -> Result<bool, String> {
+    super::poll_result(wait, Duration::from_millis(200), || async {
+        Ok(root(client, id).await?.is_none().then_some(()))
     })
     .await
-    .is_some()
+    .map(|found| found.is_some())
 }
 
-/// Wait until the bot stands still: a box rezzed beside a falling avatar stays in the air.
-pub(super) async fn landed(client: &Client) {
+/// Wait for several stable, non-flying samples before rezzing beside the avatar.
+pub(super) async fn landed(client: &Client) -> bool {
     let mut last = client.state().position.z;
+    let mut stable = 0;
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(10) {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let z = client.state().position.z;
-        if (z - last).abs() < 0.05 {
-            return;
+        let state = client.state();
+        let z = state.position.z;
+        if state.flying {
+            stable = 0;
+        } else if (z - last).abs() < 0.05 {
+            stable += 1;
+            if stable >= 3 {
+                return true;
+            }
+        } else {
+            stable = 0;
         }
         last = z;
     }
+    false
 }
 
 impl Probe {
@@ -181,7 +191,16 @@ impl Probe {
         if !self.teleport(&client, "obj-setup", &home, spot).await {
             return Some(on);
         }
-        landed(&client).await;
+        if !landed(&client).await {
+            self.emit(
+                &client,
+                "obj-setup",
+                false,
+                Instant::now(),
+                "the avatar did not land".into(),
+            );
+            return Some(on);
+        }
         let mut leftovers = Vec::new();
         self.objects_in_world(&client, &mut leftovers).await;
         if !leftovers.is_empty() {
@@ -217,23 +236,26 @@ impl Probe {
         let (ok, note) = match client.move_object(the_box.local_id, to).await {
             Err(e) => (false, e.to_string()),
             Ok(()) => {
-                let there = poll(OBJECT_WAIT, Duration::from_millis(200), || async {
-                    root(client, the_box.full_id)
-                        .await
-                        .filter(|r| r.position.distance(to) < PLACE_TOLERANCE)
+                let there = super::poll_result(OBJECT_WAIT, Duration::from_millis(200), || async {
+                    Ok(root(client, the_box.full_id)
+                        .await?
+                        .filter(|r| r.position.distance(to) < PLACE_TOLERANCE))
                 })
                 .await;
                 match there {
-                    Some(r) => (true, format!("at {:.2}", r.position)),
-                    None => (
+                    Ok(Some(r)) => (true, format!("at {:.2}", r.position)),
+                    Ok(None) => (
                         false,
                         format!(
                             "asked for {to:.2}, the region shows {}",
-                            root(client, the_box.full_id)
-                                .await
-                                .map_or("no box".into(), |r| format!("{:.2}", r.position))
+                            match root(client, the_box.full_id).await {
+                                Ok(Some(r)) => format!("{:.2}", r.position),
+                                Ok(None) => "no box".into(),
+                                Err(e) => e,
+                            }
                         ),
                     ),
+                    Err(e) => (false, e),
                 }
             }
         };
@@ -245,17 +267,32 @@ impl Probe {
             self.emit(client, "obj-take", false, t, "no Objects folder".into());
             return;
         };
-        let in_objects = item_keys(client, objects).await;
-        let everything: HashSet<Uuid> = super::hg_content::all_items(client)
-            .await
-            .into_keys()
-            .collect();
+        let in_objects = match item_keys(client, objects).await {
+            Ok(keys) => keys,
+            Err(e) => {
+                self.emit(client, "obj-take", false, t, e);
+                return;
+            }
+        };
+        let everything: HashSet<Uuid> = match super::hg_content::all_items(client).await {
+            Ok(items) => items.into_keys().collect(),
+            Err(e) => {
+                self.emit(client, "obj-take", false, t, e);
+                return;
+            }
+        };
         if let Err(e) = client.derez(the_box.local_id, objects).await {
             self.emit(client, "obj-take", false, t, e.to_string());
             return;
         }
-        let taken = gone(client, the_box.full_id, OBJECT_WAIT).await;
-        let item = new_item_in(client, objects, &in_objects, AT_OBJECT, OBJECT_WAIT).await;
+        let taken = matches!(gone(client, the_box.full_id, OBJECT_WAIT).await, Ok(true));
+        let item = match new_item_in(client, objects, &in_objects, AT_OBJECT, OBJECT_WAIT).await {
+            Ok(item) => item,
+            Err(e) => {
+                self.emit(client, "obj-take", false, t, e);
+                return;
+            }
+        };
         let (item, note) = match item {
             Some(i) => {
                 let note = format!("item {} \"{}\" in Objects", i.id, i.name);
@@ -263,10 +300,15 @@ impl Probe {
             }
             None => {
                 // not where it was asked to go: anywhere else?
-                let elsewhere = super::hg_content::all_items(client)
-                    .await
-                    .into_values()
-                    .find(|i| !everything.contains(&i.id) && i.asset_type == AT_OBJECT);
+                let elsewhere = match super::hg_content::all_items(client).await {
+                    Ok(items) => items
+                        .into_values()
+                        .find(|i| !everything.contains(&i.id) && i.asset_type == AT_OBJECT),
+                    Err(e) => {
+                        self.emit(client, "obj-take", false, t, e);
+                        return;
+                    }
+                };
                 match elsewhere {
                     Some(i) => {
                         let folder = client
@@ -292,17 +334,23 @@ impl Probe {
 
         // rezzed again from the inventory
         let t = Instant::now();
-        let before: HashSet<Uuid> = client
-            .root_objects()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| r.full_id)
-            .collect();
+        let before: HashSet<Uuid> = match client.root_objects().await {
+            Ok(objects) => objects.into_iter().map(|r| r.full_id).collect(),
+            Err(e) => {
+                self.emit(client, "obj-rez-item", false, t, e.to_string());
+                return;
+            }
+        };
         let at = client.state().position + Vec3::new(2.0, 1.0, 0.0);
         let asked = client.rez(item.clone(), at).await;
         let rezzed = match &asked {
-            Ok(_) => new_root_near(client, &before, at, OBJECT_WAIT).await,
+            Ok(_) => match new_root_near(client, &before, at, OBJECT_WAIT).await {
+                Ok(rezzed) => rezzed,
+                Err(e) => {
+                    self.emit(client, "obj-rez-item", false, t, e);
+                    return;
+                }
+            },
             Err(_) => None,
         };
         // a copiable object leaves its item where it was
@@ -332,17 +380,36 @@ impl Probe {
             let t = Instant::now();
             let trash = system_folder(client, TRASH).await;
             let in_trash = match trash {
-                Some(f) => item_keys(client, f).await,
+                Some(f) => match item_keys(client, f).await {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        self.emit(client, "obj-delete", false, t, e);
+                        return;
+                    }
+                },
                 None => HashSet::new(),
             };
             let (ok, note) = match client.delete_object(r.local_id).await {
                 Err(e) => (false, e.to_string()),
                 Ok(()) => {
-                    let went = gone(client, r.full_id, OBJECT_WAIT).await;
+                    let went = matches!(gone(client, r.full_id, OBJECT_WAIT).await, Ok(true));
                     let copy = match trash {
                         Some(f) => {
-                            new_item_in(client, f, &in_trash, AT_OBJECT, Duration::from_secs(5))
-                                .await
+                            match new_item_in(
+                                client,
+                                f,
+                                &in_trash,
+                                AT_OBJECT,
+                                Duration::from_secs(5),
+                            )
+                            .await
+                            {
+                                Ok(copy) => copy,
+                                Err(e) => {
+                                    self.emit(client, "obj-delete", false, t, e);
+                                    return;
+                                }
+                            }
                         }
                         None => None,
                     };
@@ -452,10 +519,17 @@ impl Probe {
         let t = Instant::now();
         let home = self.opts.home.clone();
         let found = if super::region_name(&client.state()) == home {
-            poll(RELOAD_WAIT, Duration::from_millis(500), || {
+            match super::poll_result(RELOAD_WAIT, Duration::from_millis(500), || {
                 root(&client, the_box.full_id)
             })
             .await
+            {
+                Ok(found) => found,
+                Err(e) => {
+                    self.emit(&client, "obj-persist-found", false, t, e);
+                    return None;
+                }
+            }
         } else {
             None
         };
@@ -487,18 +561,30 @@ impl Probe {
             let t = Instant::now();
             let trash = system_folder(&client, TRASH).await;
             let in_trash = match trash {
-                Some(f) => item_keys(&client, f).await,
+                Some(f) => match item_keys(&client, f).await {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        self.emit(&client, "obj-persist-delete", false, t, e);
+                        return None;
+                    }
+                },
                 None => HashSet::new(),
             };
             let ok = client.delete_object(r.local_id).await.is_ok()
-                && gone(&client, r.full_id, OBJECT_WAIT).await;
+                && matches!(gone(&client, r.full_id, OBJECT_WAIT).await, Ok(true));
             self.emit(&client, "obj-persist-delete", ok, t, String::new());
             // the copy the delete left in the Trash goes for good
-            if let Some(f) = trash
-                && let Some(c) =
-                    new_item_in(&client, f, &in_trash, AT_OBJECT, Duration::from_secs(5)).await
-            {
-                let _ = client.remove_items(vec![c.id]).await;
+            if let Some(f) = trash {
+                match new_item_in(&client, f, &in_trash, AT_OBJECT, Duration::from_secs(5)).await {
+                    Ok(Some(c)) => {
+                        let _ = client.remove_items(vec![c.id]).await;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.emit(&client, "obj-persist-delete", false, t, e);
+                        return None;
+                    }
+                }
             }
         }
         Some(again)

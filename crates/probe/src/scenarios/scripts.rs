@@ -58,8 +58,7 @@ default
 }
 
 /// A script that does not compile: a statement without its semicolon.
-const BROKEN: &str =
-    "default\n{\n    state_entry()\n    {\n        llSay(0, \"no semicolon\")\n    }\n}\n";
+const BROKEN: &str = "// __COMPILE_ERROR__\ndefault\n{\n    state_entry()\n    {\n        llSay(0, \"no semicolon\")\n    }\n}\n";
 
 /// The next line said by `object` that `pick` takes, within `wait`.
 async fn said_by<T>(
@@ -169,23 +168,35 @@ impl Probe {
         let t = Instant::now();
         let trash = super::objects::system_folder(client, TRASH).await;
         let in_trash = match trash {
-            Some(f) => item_keys(client, f).await,
+            Some(f) => match item_keys(client, f).await {
+                Ok(keys) => keys,
+                Err(e) => {
+                    self.emit(client, "scr-delete", false, t, e);
+                    return;
+                }
+            },
             None => Default::default(),
         };
         let ok = client.delete_object(the_box.local_id).await.is_ok()
-            && poll(
-                Duration::from_secs(15),
-                Duration::from_millis(200),
-                || async { root(client, the_box.full_id).await.is_none().then_some(()) },
-            )
-            .await
-            .is_some();
+            && matches!(
+                super::poll_result(
+                    Duration::from_secs(15),
+                    Duration::from_millis(200),
+                    || async { Ok(root(client, the_box.full_id).await?.is_none().then_some(())) },
+                )
+                .await,
+                Ok(Some(()))
+            );
         self.emit(client, "scr-delete", ok, t, String::new());
-        if let Some(f) = trash
-            && let Some(c) =
-                new_item_in(client, f, &in_trash, AT_OBJECT, Duration::from_secs(5)).await
-        {
-            made.push(c.id);
+        if let Some(f) = trash {
+            match new_item_in(client, f, &in_trash, AT_OBJECT, Duration::from_secs(5)).await {
+                Ok(Some(c)) => made.push(c.id),
+                Ok(None) => {}
+                Err(e) => {
+                    self.emit(client, "scr-delete", false, t, e);
+                    return;
+                }
+            }
         }
         if !made.is_empty() {
             let _ = client.remove_items(made).await;
@@ -237,6 +248,10 @@ impl Probe {
         let saved = client.save_script(item, &source(tag, "probe-ready")).await;
         let (ok, note) = match &saved {
             Err(e) => (false, e.to_string()),
+            Ok(s) if s.compiled == Some(false) => (
+                false,
+                format!("stored, compile errors: {}", s.errors.join(" / ")),
+            ),
             Ok(s) => (
                 true,
                 match s.compiled {
@@ -247,6 +262,9 @@ impl Probe {
             ),
         };
         self.emit(client, "scr-save-agent", ok, t, note);
+        if !ok {
+            return;
+        }
         let Some(item) = client.inventory_item(item).await.ok().flatten() else {
             return;
         };

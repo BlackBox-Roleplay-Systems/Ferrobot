@@ -99,7 +99,10 @@ async fn folder_keys(client: &Client, folder: Uuid) -> Option<HashSet<Uuid>> {
 /// Wait until `folder` holds the item `item` (`true`) or does not (`false`).
 async fn item_there(client: &Client, folder: Uuid, item: Uuid, wanted: bool) -> bool {
     poll(CHANGE_WAIT, Duration::from_millis(300), || async {
-        let here = item_keys(client, folder).await.contains(&item);
+        let here = match item_keys(client, folder).await {
+            Ok(keys) => keys.contains(&item),
+            Err(_) => return None,
+        };
         (here == wanted).then_some(())
     })
     .await

@@ -760,7 +760,11 @@ impl Shared {
     }
 
     fn saw(&self, seen: Seen) {
-        log::debug!("testgrid saw {seen:?}");
+        if let Seen::ScriptSaved { item, task, .. } = &seen {
+            log::debug!("testgrid saw a script save for {item}, task={task}");
+        } else {
+            log::debug!("testgrid saw {seen:?}");
+        }
         self.state().seen.push(seen);
     }
 
