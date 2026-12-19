@@ -1324,7 +1324,7 @@ async fn scripts_saved_an_objects_contents_and_a_scripts_state() {
     let script = contents[0].item_id;
     let bad = r
         .client
-        .save_task_script(object, script, "ERROR here", true)
+        .save_task_script(object, script, "__COMPILE_ERROR__", true)
         .await
         .expect("saved");
     assert_eq!(bad.compiled, Some(false));

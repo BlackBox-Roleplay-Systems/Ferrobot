@@ -138,7 +138,7 @@ async fn a_dropped_message_never_reaches_the_client() {
 /// must go by the circuit (OpenSim's LLUDPServer drops a packet whose AgentData is not the
 /// circuit's), which ferro-probe's land-guard checks on a real region.
 #[tokio::test]
-async fn an_access_list_change_can_claim_another_agent() {
+async fn an_access_list_change_cannot_claim_another_agent() {
     use ferro_client::ParcelAction;
     use ferro_client::parcels::{AL_BAN, AccessEntry};
     let (grid, client, stop, session) = connect(false).await;
@@ -162,7 +162,7 @@ async fn an_access_list_change_can_claim_another_agent() {
         let what = format!("access list from {id}");
         move |s: &Seen| matches!(s, Seen::Parcel { what: w } if *w == what)
     };
-    assert!(grid.wait_for(WAIT, from(owner)).await);
+    assert!(!grid.wait_for(WAIT, from(owner)).await);
     ban(vec![someone]).await.expect("sent");
     let me = client.state().agent_id;
     assert!(grid.wait_for(WAIT, from(me)).await);

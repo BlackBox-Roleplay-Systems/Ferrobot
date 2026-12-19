@@ -252,6 +252,10 @@ impl GroupWaits {
         }
         self.chat_joins.retain(|_, v| !v.is_empty());
         self.creates.retain(|tx| !tx.is_closed());
+        self.profiles.retain(|_, waiters| {
+            waiters.retain(|tx| !tx.is_closed());
+            !waiters.is_empty()
+        });
     }
 }
 
@@ -498,10 +502,11 @@ impl Session<'_> {
                 .await
             {
                 Ok(v) => match groups::member_data_response(&v, request) {
-                    Some(page) => {
+                    Some(page) if page.group == group && page.request == request => {
                         log::debug!("group members: {} from GroupMemberData", page.members.len());
                         Ok(page.members)
                     }
+                    Some(_) => Err("GroupMemberData: the reply is for another request".to_owned()),
                     None => Err("GroupMemberData: no member data received".to_owned()),
                 },
                 Err(e) => Err(format!("GroupMemberData: {e}")),
@@ -570,9 +575,13 @@ impl Session<'_> {
                 }
             }
             let answer = match crate::caps::get_llsd(&http, &url).await {
-                Ok(v) => groups::ban_list(&v)
-                    .map(|(_, bans)| bans.into_iter().map(|(id, _)| id).collect())
-                    .ok_or_else(|| "GroupAPIv1: no ban list".to_owned()),
+                Ok(v) => match groups::ban_list(&v) {
+                    Some((id, bans)) if id == group => {
+                        Ok(bans.into_iter().map(|(id, _)| id).collect())
+                    }
+                    Some(_) => Err("GroupAPIv1: the ban list is for another group".to_owned()),
+                    None => Err("GroupAPIv1: no ban list".to_owned()),
+                },
                 Err(e) => Err(format!("GroupAPIv1: {e}")),
             };
             if let Err(e) = &answer {

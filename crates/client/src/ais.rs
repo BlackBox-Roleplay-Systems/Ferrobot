@@ -169,7 +169,7 @@ pub fn is_protected_folder_type(t: i32) -> bool {
 // Objects
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Perms {
     pub creator: Uuid,
     pub owner: Uuid,
@@ -183,7 +183,38 @@ pub struct Perms {
     pub next: u32,
 }
 
+const PERM_ALL: u32 = 0x7fff_ffff;
+
+impl Default for Perms {
+    fn default() -> Self {
+        Self {
+            creator: Uuid::nil(),
+            owner: Uuid::nil(),
+            last_owner: Uuid::nil(),
+            group: Uuid::nil(),
+            is_owner_group: false,
+            base: PERM_ALL,
+            owner_mask: PERM_ALL,
+            group_mask: PERM_ALL,
+            everyone: PERM_ALL,
+            next: PERM_ALL,
+        }
+    }
+}
+
 impl Perms {
+    /// A link has no permissions of its own; its target's permissions apply.
+    pub fn none() -> Self {
+        Self {
+            base: 0,
+            owner_mask: 0,
+            group_mask: 0,
+            everyone: 0,
+            next: 0,
+            ..Self::default()
+        }
+    }
+
     /// `ll_fill_sd_from_permissions` (llpermissions.cpp).
     pub fn to_llsd(&self) -> Llsd {
         let mut m = Map::new();
@@ -251,10 +282,9 @@ impl Item {
         let mut i = base.cloned().unwrap_or_default();
         i.thumbnail = Uuid::nil();
         i.favorite = false;
-        i.perms.creator = Uuid::nil();
-        i.perms.owner = Uuid::nil();
-        i.perms.last_owner = Uuid::nil();
-        i.perms.group = Uuid::nil();
+        i.asset_id = Uuid::nil();
+        i.inv_type = -1;
+        i.perms = Perms::default();
         let Some(m) = v.as_map() else { return i };
         for (k, v) in m {
             match k.as_str() {
@@ -925,7 +955,7 @@ impl Update<'_> {
         let mut link = Item::read(self.current_item(id), v);
         if self.fetch || !curr {
             // the viewer overwrites a link's permissions and sale info with defaults
-            link.perms = Perms::default();
+            link.perms = Perms::none();
             link.sale_type = 0;
             link.sale_price = 0;
         }

@@ -5,7 +5,6 @@
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// CommandHistoryLimit (DataStoreConfig).
@@ -31,13 +30,13 @@ struct Inner {
     /// The rate limit's tokens and when they were counted.
     tokens: f64,
     counted: Option<Instant>,
+    /// Commands that change things, per minute (0: no limit); the burst allowed is up to 20.
+    per_minute: u32,
 }
 
 pub struct Store {
     inner: Mutex<Inner>,
     pub started: Instant,
-    /// Commands that change things, per minute (0: no limit); the burst allowed is up to 20.
-    per_minute: AtomicU32,
 }
 
 impl Store {
@@ -45,34 +44,23 @@ impl Store {
         Store {
             inner: Mutex::new(Inner {
                 tokens: f64::from(per_minute.min(20)),
+                per_minute,
                 ..Inner::default()
             }),
             started: Instant::now(),
-            per_minute: AtomicU32::new(per_minute),
         }
     }
 
     /// The rate limit held to at most `per_minute` (the Second Life guard's floor): true when
     /// that lowered it.
     pub fn limit_to(&self, per_minute: u32) -> bool {
-        // a compare-and-swap loop: `fetch_update` is deprecated on newer toolchains
-        let mut now = self.per_minute.load(Ordering::Relaxed);
-        let was = loop {
-            if now != 0 && now <= per_minute {
-                return false;
-            }
-            match self.per_minute.compare_exchange_weak(
-                now,
-                per_minute,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(previous) => break previous,
-                Err(current) => now = current,
-            }
-        };
-        let burst = f64::from(per_minute.min(20));
         let mut i = self.lock();
+        if i.per_minute != 0 && i.per_minute <= per_minute {
+            return false;
+        }
+        let was = i.per_minute;
+        i.per_minute = per_minute;
+        let burst = f64::from(per_minute.min(20));
         // from no limit, a full burst; from a looser one, no more than the new burst
         i.tokens = if was == 0 { burst } else { i.tokens.min(burst) };
         true
@@ -129,14 +117,14 @@ impl Store {
     /// Wait for the rate limit to let a command that changes things through; false when that
     /// would take longer than `patience`.
     pub async fn admit(&self, patience: Duration) -> bool {
-        let per_minute = self.per_minute.load(Ordering::Relaxed);
-        if per_minute == 0 {
-            return true;
-        }
-        let burst = per_minute.min(20);
-        let rate = f64::from(per_minute) / 60.0;
         let wait = {
             let mut i = self.lock();
+            let per_minute = i.per_minute;
+            if per_minute == 0 {
+                return true;
+            }
+            let burst = per_minute.min(20);
+            let rate = f64::from(per_minute) / 60.0;
             let now = Instant::now();
             let elapsed = i
                 .counted
@@ -145,16 +133,17 @@ impl Store {
             i.counted = Some(now);
             // take the token now, even if it is not there yet: the next one waits longer
             i.tokens -= 1.0;
-            if i.tokens >= 0.0 {
+            let wait = if i.tokens >= 0.0 {
                 Duration::ZERO
             } else {
                 Duration::from_secs_f64(-i.tokens / rate)
+            };
+            if wait > patience {
+                i.tokens += 1.0;
+                return false;
             }
+            wait
         };
-        if wait > patience {
-            self.lock().tokens += 1.0;
-            return false;
-        }
         tokio::time::sleep(wait).await;
         true
     }

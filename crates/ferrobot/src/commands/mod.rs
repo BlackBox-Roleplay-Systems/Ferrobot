@@ -93,6 +93,8 @@ const CHANGING: &[&str] = &[
     "TeleportSLURL",
     "SendTeleportLure",
     "RequestTeleport",
+    "GoHome",
+    "RebakeAppearance",
     "FriendRequest",
     "FriendFullPerms",
     "PayAvatar",
@@ -161,8 +163,37 @@ const CHANGING: &[&str] = &[
     "TransferInventoryToObject",
     "AsyncTransferInventoryToObject",
     "InventoryPurgeNotecards",
+    "CreateInventoryFolder",
+    "RenameInventory",
+    "DeleteInventoryItem",
+    "DeleteInventoryFolder",
+    "MoveInventoryItem",
+    "MoveInventoryFolder",
+    "SetInventoryUpdate",
+    "NotecardAdd",
+    "NotecardClear",
     "UploadMediaWave",
     "FetchNextNotecard",
+    "PlayGesture",
+    "PlayGestureDirect",
+    "ResetAnimations",
+    "PointAt",
+    "Fly",
+    "SetAlwaysRun",
+    "Sit",
+    "Stand",
+    "AutoPilot",
+    "AutoPilotStop",
+    "RotateTo",
+    "RotateToFace",
+    "RotateToFaceVector",
+    "HoverHeight",
+    "Walk",
+    "WalkStop",
+    "Turn",
+    "Follow",
+    "FollowStop",
+    "SetAway",
     "Attach",
     "Detach",
     "SwapOutfit",
@@ -178,6 +209,7 @@ const CHANGING: &[&str] = &[
     "Discord_RoleCreate",
     "Discord_RoleRemove",
     "SendEmail",
+    "SendMessageToQ",
     "EnableAndStartService",
     "StopService",
     "RestartService",
@@ -864,6 +896,16 @@ pub fn test_ctx() -> Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_commands_are_known() {
+        for command in CHANGING {
+            assert!(
+                known(command).is_some(),
+                "unknown changing command {command}"
+            );
+        }
+    }
 
     /// The commands' context, the bot offline.
     fn offline(allow_funds: bool) -> Ctx {

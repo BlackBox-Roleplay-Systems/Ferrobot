@@ -29,15 +29,30 @@ pub(crate) struct ScriptWaits {
 }
 
 impl Session<'_> {
+    /// Fail region-scoped script work instead of letting a later region complete it.
+    pub(super) fn reset_script_waits(&mut self) {
+        for (_, (_, waiters)) in self.scripts.tasks.drain() {
+            for waiter in waiters {
+                let _ = waiter.send(Err("the region changed".into()));
+            }
+        }
+        self.scripts.xfers.clear();
+        self.scripts.running.clear();
+    }
+
     /// LLViewerObject::requestInventory: the region answers with the file's name.
     pub(super) fn request_task_inventory(&mut self, local_id: u32, object: Uuid, reply: TaskReply) {
-        let ask = !self.scripts.tasks.contains_key(&object);
-        self.scripts
+        let entry = self
+            .scripts
             .tasks
             .entry(object)
-            .or_insert_with(|| (Instant::now(), Vec::new()))
-            .1
-            .push(reply);
+            .or_insert_with(|| (Instant::now(), Vec::new()));
+        entry.1.retain(|waiter| !waiter.is_closed());
+        let ask = entry.1.is_empty();
+        if ask {
+            entry.0 = Instant::now();
+        }
+        entry.1.push(reply);
         if ask {
             let mut m = RequestTaskInventory::default();
             m.agent_data.agent_id = self.login.agent_id;

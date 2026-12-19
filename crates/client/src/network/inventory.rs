@@ -69,7 +69,7 @@ pub(crate) enum InventoryRequest {
         inv_type: i8,
         transaction: Uuid,
         wearable_type: u8,
-        reply: oneshot::Sender<Uuid>,
+        reply: oneshot::Sender<Result<Uuid, String>>,
     },
     /// AssetUploadRequest with the asset inline, as the viewer uploads a small asset such as a
     /// wearable (LLAssetStorage over UDP), answered by AssetUploadComplete: the transaction it
@@ -205,13 +205,25 @@ impl Session<'_> {
                 data,
                 reply,
             } => {
+                self.prune_udp_uploads();
+                if self.udp_uploads.iter().any(|(_, tx, _)| tx.is_some()) {
+                    let _ = reply.send(Err("another asset upload is already under way".into()));
+                    return;
+                }
+                if !self.udp_uploads.is_empty() {
+                    let _ = reply.send(Err(
+                        "an earlier asset upload has timed out; retry later".into()
+                    ));
+                    return;
+                }
                 let transaction = Uuid::new_v4();
                 let mut m = AssetUploadRequest::default();
                 m.asset_block.transaction_id = transaction;
                 m.asset_block.type_ = asset_type;
                 m.asset_block.asset_data = data;
                 self.send(&m, true);
-                self.udp_uploads.push_back((transaction, reply));
+                self.udp_uploads
+                    .push_back((transaction, Some(reply), std::time::Instant::now()));
             }
             InventoryRequest::UploadAsset { upload, reply } => {
                 // LibreMetaverse's RequestCreateItemFromAssetAsync needs the capability too; the

@@ -5,6 +5,16 @@
 use ferro_llsd::{Llsd, llsd_map};
 use uuid::Uuid;
 
+const PERM_ALL: u32 = 0x7fff_ffff;
+
+fn permission_mask(permissions: &Llsd, key: &str) -> u32 {
+    if permissions.has(key) && !permissions[key].is_undef() {
+        permissions[key].as_u32()
+    } else {
+        PERM_ALL
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InvFolder {
     pub id: Uuid,
@@ -229,8 +239,8 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
         favorite: v["favorite"]["toggled"].as_bool(),
         favorite_known: v.has("favorite"),
         thumbnail: v["thumbnail"]["asset_id"].as_uuid(),
-        base_mask: v["permissions"]["base_mask"].as_u32(),
-        owner_mask: v["permissions"]["owner_mask"].as_u32(),
+        base_mask: permission_mask(&v["permissions"], "base_mask"),
+        owner_mask: permission_mask(&v["permissions"], "owner_mask"),
         last_owner: v["permissions"]["last_owner_id"].as_uuid(),
         group_id: v["permissions"]["group_id"].as_uuid(),
         group_owned: v["permissions"]["is_owner_group"].as_bool(),
@@ -244,9 +254,9 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
         creator: v["permissions"]["creator_id"].as_uuid(),
         created_at: v["created_at"].as_i32() as i64,
         owner: v["permissions"]["owner_id"].as_uuid(),
-        group_mask: v["permissions"]["group_mask"].as_u32(),
-        everyone_mask: v["permissions"]["everyone_mask"].as_u32(),
-        next_owner_mask: v["permissions"]["next_owner_mask"].as_u32(),
+        group_mask: permission_mask(&v["permissions"], "group_mask"),
+        everyone_mask: permission_mask(&v["permissions"], "everyone_mask"),
+        next_owner_mask: permission_mask(&v["permissions"], "next_owner_mask"),
     })
 }
 

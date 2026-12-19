@@ -56,6 +56,7 @@ pub use state::{Group, Health, Home, State};
 pub use walking::WalkKey;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -284,6 +285,7 @@ pub(crate) enum TeleportTo {
 /// What the client and the network task share.
 pub(crate) struct Shared {
     pub events: broadcast::Sender<Event>,
+    opensim_only: AtomicBool,
     state: RwLock<State>,
     names: Mutex<names::Cache>,
     /// The names of the inventory folders seen in fetches.
@@ -297,6 +299,21 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    pub fn set_opensim_only(&self, on: bool) {
+        self.opensim_only.store(on, Ordering::Relaxed);
+    }
+
+    pub fn opensim_only(&self) -> bool {
+        self.opensim_only.load(Ordering::Relaxed)
+    }
+
+    pub fn capability_policy(&self) -> caps::CapabilityPolicy {
+        caps::CapabilityPolicy {
+            opensim_only: self.opensim_only(),
+            grid: self.state().grid,
+        }
+    }
+
     pub fn state(&self) -> std::sync::RwLockReadGuard<'_, State> {
         self.state
             .read()
@@ -355,6 +372,7 @@ impl Client {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let shared = Arc::new(Shared {
             events,
+            opensim_only: AtomicBool::new(false),
             state: RwLock::new(State::default()),
             names: Mutex::new(names::Cache::default()),
             group_members: Mutex::new(HashMap::new()),
@@ -378,6 +396,12 @@ impl Client {
     #[cfg(feature = "faults")]
     pub fn faults(&self) -> &faults::Faults {
         &self.shared.faults
+    }
+
+    /// Restrict this client to OpenSim endpoints. White-hat probes set this before login so a
+    /// Second Life or ambiguous seed cannot be contacted during a session or region change.
+    pub fn set_opensim_only(&self, on: bool) {
+        self.shared.set_opensim_only(on);
     }
 
     /// What kind of grid the login address names (`GridKind::from_login_uri`): set before the

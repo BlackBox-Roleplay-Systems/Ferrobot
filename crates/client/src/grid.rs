@@ -69,19 +69,25 @@ impl GridKind {
         }
     }
 
-    /// The kind a capability or simulator address says (the seed capability's host): Second Life
-    /// or Unknown when it says so, else nothing learnt (OpenSim).
+    /// The kind a capability or simulator address says (the seed capability's host). Only an
+    /// HTTP(S) URL with a host is evidence; malformed or ambiguous addresses are guarded.
     pub fn from_url(url: &str) -> GridKind {
-        match reqwest::Url::parse(url.trim()) {
-            Ok(u) => u.host_str().map_or(GridKind::OpenSim, GridKind::from_host),
-            // no address to judge: nothing learnt
-            Err(_) => GridKind::OpenSim,
+        let Ok(u) = reqwest::Url::parse(url.trim()) else {
+            return GridKind::Unknown;
+        };
+        if !matches!(u.scheme(), "http" | "https") {
+            return GridKind::Unknown;
         }
+        u.host_str()
+            .filter(|host| !host.is_empty())
+            .map_or(GridKind::Unknown, GridKind::from_host)
     }
 
     /// The kind a simulator's version or a grid's name says: Linden Lab's simulators call
     /// themselves "Second Life Server" (AgentMovementComplete's ChannelVersion), its grid "Second
-    /// Life" or "Agni"/"Aditi". Anything else learns nothing (OpenSim).
+    /// Life" or "Agni"/"Aditi". Known OpenSim names are positive evidence. An unrecognized
+    /// vendor-specific version is not positive evidence of another kind and does not downgrade a
+    /// known OpenSim grid; an empty value is ambiguous.
     pub fn from_text(text: &str) -> GridKind {
         let t = text.to_ascii_lowercase();
         let squeezed: String = t.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -92,7 +98,16 @@ impl GridKind {
         if words.iter().any(|w| *w == "agni" || *w == "aditi") {
             return GridKind::Unknown;
         }
-        GridKind::OpenSim
+        if squeezed.contains("opensim") || squeezed.contains("tranquillity") {
+            return GridKind::OpenSim;
+        }
+        // An unrecognized version is not positive evidence of another grid kind. Do not
+        // downgrade an already known OpenSim grid because of a vendor-specific version string.
+        if t.trim().is_empty() {
+            GridKind::Unknown
+        } else {
+            GridKind::OpenSim
+        }
     }
 
     /// What is known once `learnt` is added: the stricter of the two.
@@ -257,7 +272,8 @@ mod tests {
             OpenSim
         );
         assert_eq!(GridKind::from_text("OpenSimulator Server 0.9.3.0"), OpenSim);
-        assert_eq!(GridKind::from_text(""), OpenSim);
+        assert_eq!(GridKind::from_text(""), Unknown);
+        assert_eq!(GridKind::from_text("an unknown simulator"), OpenSim);
         assert_eq!(
             GridKind::from_url("https://simhost-1.agni.secondlife.io:12043/cap/abc"),
             SecondLife
@@ -266,7 +282,9 @@ mod tests {
             GridKind::from_url("http://127.0.0.1:9000/CAPS/abc/"),
             OpenSim
         );
-        assert_eq!(GridKind::from_url(""), OpenSim);
+        assert_eq!(GridKind::from_url(""), Unknown);
+        assert_eq!(GridKind::from_url("not an address"), Unknown);
+        assert_eq!(GridKind::from_url("file:///tmp/capability"), Unknown);
     }
 
     #[test]

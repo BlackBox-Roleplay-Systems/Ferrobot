@@ -15,6 +15,7 @@
 //! as the viewer polls every region's queue: what comes on them is drained and left aside.
 
 use super::{CACHE_EMPTY, PING_INTERVAL, SEND_ALL_CACHEABLE, SUPPORTS_SELF_APPEARANCE};
+use crate::Shared;
 use crate::caps::{self, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::LoginResponse;
@@ -22,6 +23,7 @@ use ferro_msg::msgs::*;
 use ferro_msg::{IncomingPacket, Msg, MsgId, field_str, parse_packet};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -84,16 +86,30 @@ impl Queue {
         seed: String,
         name: String,
         max_errors: u32,
+        shared: Arc<Shared>,
     ) -> Queue {
         Queue(tokio::spawn(async move {
-            let url = match caps::resolve_seed(&http, &seed).await {
-                Ok(caps) => match caps.get("EventQueueGet") {
-                    Some(url) => url.clone(),
-                    None => {
-                        log::info!("neighbour {name}: no event queue");
+            if !shared.capability_policy().allows(&seed) {
+                log::warn!("neighbour {name}: the seed capability is not allowed");
+                return;
+            }
+            let url = match caps::resolve_seed(&http, &seed, shared.capability_policy()).await {
+                Ok(caps) => {
+                    if caps
+                        .values()
+                        .any(|url| !shared.capability_policy().allows(url))
+                    {
+                        log::warn!("neighbour {name}: a capability is not allowed");
                         return;
                     }
-                },
+                    match caps.get("EventQueueGet") {
+                        Some(url) => url.clone(),
+                        None => {
+                            log::info!("neighbour {name}: no event queue");
+                            return;
+                        }
+                    }
+                }
                 Err(e) => {
                     log::info!("neighbour {name}: seed capability failed: {e}");
                     return;

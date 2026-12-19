@@ -48,6 +48,54 @@ pub enum CapsError {
     /// What came, described by [`unreadable`].
     #[error("malformed LLSD ({0})")]
     Malformed(String),
+    #[error("refused: {0}")]
+    Refused(String),
+}
+
+/// Which grid endpoints this client may contact. OpenSim endpoints are always allowed;
+/// Second Life endpoints are allowed only for a Second Life client that is not an OpenSim probe.
+#[derive(Clone, Copy)]
+pub(crate) struct CapabilityPolicy {
+    pub opensim_only: bool,
+    pub grid: crate::grid::GridKind,
+}
+
+impl CapabilityPolicy {
+    pub fn allows(self, url: &str) -> bool {
+        match crate::grid::GridKind::from_url(url) {
+            crate::grid::GridKind::OpenSim => true,
+            crate::grid::GridKind::SecondLife => {
+                self.grid == crate::grid::GridKind::SecondLife && !self.opensim_only
+            }
+            crate::grid::GridKind::Unknown => false,
+        }
+    }
+}
+
+/// Replace complete URL tokens before a response is truncated. Capability URLs are session
+/// secrets, including when their scheme uses uppercase letters.
+fn redact_urls(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut offset = 0;
+    while let Some(relative) = lower[offset..].find("http") {
+        let start = offset + relative;
+        let after = &lower[start + 4..];
+        if !after.starts_with("://") && !after.starts_with("s://") {
+            out.push_str(&text[offset..start + 4]);
+            offset = start + 4;
+            continue;
+        }
+        out.push_str(&text[offset..start]);
+        let tail = &text[start..];
+        let end = tail
+            .find(|c: char| c == '<' || c == '"' || c == '\'' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        out.push_str("http…");
+        offset = start + end;
+    }
+    out.push_str(&text[offset..]);
+    out
 }
 
 /// A reply that is not LLSD, described for the log: its length, why it was refused, and its two
@@ -55,32 +103,42 @@ pub enum CapsError {
 pub fn unreadable(bytes: &[u8], why: &dyn std::fmt::Display) -> String {
     const HEAD: usize = 160;
     const TAIL: usize = 80;
-    let show = |b: &[u8]| {
-        let t = String::from_utf8_lossy(b);
-        let mut out = String::with_capacity(t.len());
-        let mut rest: &str = &t;
-        while let Some(i) = rest.find("http") {
-            out.push_str(&rest[..i]);
-            out.push_str("http…");
-            rest = &rest[i..];
-            let end = rest
-                .find(|c: char| c == '<' || c == '"' || c.is_whitespace())
-                .unwrap_or(rest.len());
-            rest = &rest[end..];
-        }
-        out.push_str(rest);
-        out.escape_debug().to_string()
-    };
-    if bytes.len() <= HEAD + TAIL {
-        format!("{} bytes, {why}: \"{}\"", bytes.len(), show(bytes))
+    let text = redact_urls(&String::from_utf8_lossy(bytes));
+    let count = text.chars().count();
+    let show = |part: &str| part.escape_debug().to_string();
+    if count <= HEAD + TAIL {
+        format!("{} bytes, {why}: \"{}\"", bytes.len(), show(&text))
     } else {
+        let head: String = text.chars().take(HEAD).collect();
+        let tail: String = text.chars().skip(count.saturating_sub(TAIL)).collect();
         format!(
             "{} bytes, {why}: \"{}\" … \"{}\"",
             bytes.len(),
-            show(&bytes[..HEAD]),
-            show(&bytes[bytes.len() - TAIL..])
+            show(&head),
+            show(&tail)
         )
     }
+}
+
+pub(crate) const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+
+/// Read a response without allowing an unbounded body to exhaust memory.
+pub(crate) async fn read_limited(
+    mut response: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, CapsError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| CapsError::Http(e.without_url().to_string()))?
+    {
+        if body.len().saturating_add(chunk.len()) > max {
+            return Err(CapsError::Refused("the response is too large".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result<Llsd, CapsError> {
@@ -96,10 +154,7 @@ pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result
     if !status.is_success() {
         return Err(CapsError::Status(status.as_u16()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| CapsError::Http(e.without_url().to_string()))?;
+    let bytes = read_limited(resp, MAX_RESPONSE).await?;
     from_xml(&bytes).map_err(|e| CapsError::Malformed(unreadable(&bytes, &e)))
 }
 
@@ -120,11 +175,8 @@ pub async fn post_llsd_raw(
         .await
         .map_err(|e| CapsError::Http(e.without_url().to_string()))?;
     let status = resp.status().as_u16();
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| CapsError::Http(e.without_url().to_string()))?;
-    Ok((status, bytes.to_vec()))
+    let bytes = read_limited(resp, MAX_RESPONSE).await?;
+    Ok((status, bytes))
 }
 
 /// The start of a reply body for a log line: text only, whitespace folded, at most `max`
@@ -138,6 +190,7 @@ pub fn body_snippet(body: &[u8], max: usize) -> String {
         .chars()
         .filter(|c| !c.is_control())
         .collect();
+    let folded = redact_urls(&folded);
     if folded.chars().count() > max {
         format!("{}…", folded.chars().take(max).collect::<String>())
     } else {
@@ -156,10 +209,7 @@ pub async fn get_llsd(http: &reqwest::Client, url: &str) -> Result<Llsd, CapsErr
     if !status.is_success() {
         return Err(CapsError::Status(status.as_u16()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| CapsError::Http(e.without_url().to_string()))?;
+    let bytes = read_limited(resp, MAX_RESPONSE).await?;
     from_xml(&bytes).map_err(|e| CapsError::Malformed(unreadable(&bytes, &e)))
 }
 
@@ -167,7 +217,13 @@ pub async fn get_llsd(http: &reqwest::Client, url: &str) -> Result<Llsd, CapsErr
 pub async fn resolve_seed(
     http: &reqwest::Client,
     seed: &str,
+    policy: CapabilityPolicy,
 ) -> Result<HashMap<String, String>, CapsError> {
+    if !policy.allows(seed) {
+        return Err(CapsError::Refused(
+            "the seed capability is not allowed on this grid".into(),
+        ));
+    }
     let req = Llsd::Array(REQUESTED_CAPS.iter().map(|s| Llsd::from(*s)).collect());
     let mut last_err = CapsError::Status(0);
     for attempt in 1..=5u32 {
@@ -180,11 +236,20 @@ pub async fn resolve_seed(
         match reply {
             Ok(v) => match v.as_map() {
                 Some(m) => {
-                    return Ok(m
-                        .iter()
-                        .map(|(k, val)| (k.clone(), val.to_string_value()))
-                        .filter(|(_, url)| !url.is_empty())
-                        .collect());
+                    let mut allowed = HashMap::new();
+                    for (name, value) in m {
+                        let url = value.to_string_value();
+                        if url.is_empty() {
+                            continue;
+                        }
+                        if !policy.allows(&url) {
+                            return Err(CapsError::Refused(format!(
+                                "capability {name} is not allowed on this grid"
+                            )));
+                        }
+                        allowed.insert(name.clone(), url);
+                    }
+                    return Ok(allowed);
                 }
                 None => last_err = CapsError::Malformed("the reply is not a map".into()),
             },
@@ -284,7 +349,7 @@ pub async fn event_queue_loop(
             .send();
         let (end, why) = match fut.await {
             Ok(resp) => match resp.status().as_u16() {
-                200 => match resp.bytes().await {
+                200 => match read_limited(resp, MAX_RESPONSE).await {
                     Ok(bytes) => {
                         match from_xml(&bytes) {
                             // a reply without an id keeps the previous ack
@@ -308,7 +373,7 @@ pub async fn event_queue_loop(
                         }
                         (PollEnd::Reply, String::new())
                     }
-                    Err(e) => (PollEnd::Transport, e.without_url().to_string()),
+                    Err(e) => (PollEnd::Transport, e.to_string()),
                 },
                 status => (PollEnd::Status(status), format!("status {status}")),
             },
@@ -358,6 +423,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capability_policy_is_fail_closed() {
+        let open = CapabilityPolicy {
+            opensim_only: false,
+            grid: crate::grid::GridKind::OpenSim,
+        };
+        assert!(open.allows("http://127.0.0.1:9000/CAPS/test"));
+        assert!(!open.allows("https://login.agni.lindenlab.com/cap/test"));
+        assert!(!open.allows("not an address"));
+        let second_life = CapabilityPolicy {
+            opensim_only: false,
+            grid: crate::grid::GridKind::SecondLife,
+        };
+        assert!(second_life.allows("https://login.agni.lindenlab.com/cap/test"));
+        let probe = CapabilityPolicy {
+            opensim_only: true,
+            grid: crate::grid::GridKind::SecondLife,
+        };
+        assert!(!probe.allows("https://login.agni.lindenlab.com/cap/test"));
+    }
+
+    #[test]
     fn an_unreadable_reply_is_described_without_its_urls() {
         let body = b"<llsd><map><key>SeedCapability</key><string>http://127.0.0.1:9500/CAPS/secret0000/</string><key>id</key><int";
         let d = unreadable(body, &"xml: unexpected end");
@@ -368,6 +454,24 @@ mod tests {
         assert!(d.contains("<string>http…</string>"), "{d}");
         assert!(!d.contains("secret"), "{d}");
         assert!(d.ends_with("<int\""), "{d}");
+    }
+
+    #[test]
+    fn urls_are_redacted_before_truncation() {
+        let body = format!(
+            "{}HTTP://example.com/CAPS/secret{}",
+            "x".repeat(170),
+            "y".repeat(100)
+        )
+        .into_bytes();
+        let d = unreadable(&body, &"xml: junk");
+        assert!(!d.contains("secret"), "{d}");
+        assert!(!d.contains("example.com"), "{d}");
+        assert!(d.contains("http…"), "{d}");
+        assert_eq!(
+            body_snippet(b"HTTP://example.com/CAPS/secret", 200),
+            "http…"
+        );
     }
 
     #[test]

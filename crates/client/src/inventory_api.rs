@@ -409,7 +409,8 @@ impl Client {
                 wearable_type: 0,
                 reply,
             })
-            .await?;
+            .await?
+            .map_err(ClientError::Refused)?;
         let data = crate::inventory::notecard_asset(text);
         self.inventory_ask(|reply| InventoryRequest::UploadNotecard { item, data, reply })
             .await?
@@ -512,7 +513,8 @@ impl Client {
             wearable_type,
             reply,
         })
-        .await
+        .await?
+        .map_err(ClientError::Refused)
     }
 
     /// An asset uploaded over UDP under a new transaction (AssetUploadRequest), as the viewer

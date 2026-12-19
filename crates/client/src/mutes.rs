@@ -111,7 +111,14 @@ impl XferDownload {
             let Some(size) = data.get(..4) else {
                 return Step::Fail("a first packet without its size");
             };
-            self.size = i32::from_le_bytes([size[0], size[1], size[2], size[3]]).max(0) as usize;
+            let announced = i32::from_le_bytes([size[0], size[1], size[2], size[3]]);
+            if announced < 0 {
+                return Step::Fail("a negative file size");
+            }
+            if announced as usize > MAX_FILE {
+                return Step::Fail("the file is too large");
+            }
+            self.size = announced as usize;
             self.data.extend_from_slice(&data[4..]);
         } else {
             self.data.extend_from_slice(data);
@@ -124,11 +131,7 @@ impl XferDownload {
             return Step::Confirm(num);
         }
         if self.size != self.data.len() {
-            log::warn!(
-                "mute list: {} bytes received, {} announced",
-                self.data.len(),
-                self.size
-            );
+            return Step::Fail("the file is incomplete");
         }
         Step::Done(num, String::from_utf8_lossy(&self.data).into_owned())
     }
@@ -182,5 +185,19 @@ mod tests {
         );
         let mut x = XferDownload::new(7);
         assert!(matches!(x.packet(7, 0, b"ab"), Step::Fail(_)));
+    }
+
+    #[test]
+    fn truncated_and_negative_files_are_refused() {
+        let mut x = XferDownload::new(7);
+        let mut first = 5i32.to_le_bytes().to_vec();
+        first.extend_from_slice(b"abc");
+        assert_eq!(x.packet(7, 0, &first), Step::Confirm(0));
+        assert!(matches!(x.packet(7, 1 | LAST_PACKET, b""), Step::Fail(_)));
+
+        let mut x = XferDownload::new(7);
+        let mut first = (-1i32).to_le_bytes().to_vec();
+        first.extend_from_slice(b"abc");
+        assert!(matches!(x.packet(7, 0, &first), Step::Fail(_)));
     }
 }

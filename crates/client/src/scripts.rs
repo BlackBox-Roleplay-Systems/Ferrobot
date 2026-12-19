@@ -83,7 +83,8 @@ pub fn saved_reply(ack: &Llsd) -> Result<ScriptSaved, String> {
     }
     let compiled = match &ack["compiled"] {
         Llsd::Undef => None,
-        v => Some(v.as_bool()),
+        Llsd::Boolean(compiled) => Some(*compiled),
+        _ => return Err("the save returned an invalid compile result".into()),
     };
     Ok(ScriptSaved {
         asset: ack["new_asset"].as_uuid(),
@@ -123,13 +124,9 @@ pub(crate) async fn save(
         if !resp.status().is_success() {
             return Err(format!("the upload failed: HTTP {}", resp.status()));
         }
-        let bytes = resp
-            .bytes()
+        let bytes = crate::caps::read_limited(resp, MAX_SOURCE)
             .await
-            .map_err(|e| e.without_url().to_string())?;
-        if bytes.len() > MAX_SOURCE {
-            return Err("an answer too large".into());
-        }
+            .map_err(|e| e.to_string())?;
         let ack = ferro_llsd::from_xml(&bytes).map_err(|_| "an unreadable answer".to_owned())?;
         saved_reply(&ack)
     })
@@ -248,7 +245,8 @@ impl Client {
                 reply,
             })
         })
-        .await
+        .await?
+        .map_err(ClientError::Refused)
     }
 
     async fn save_with(

@@ -179,6 +179,10 @@ impl Network {
 
     /// Connect to the login region and stay there until `shutdown` or the session ends.
     pub async fn session(&mut self, login: &LoginResponse, shutdown: watch::Receiver<bool>) -> End {
+        let agent_appearance_service = login
+            .agent_appearance_service
+            .clone()
+            .filter(|url| self.shared.capability_policy().allows(url));
         {
             let mut st = self.shared.state_mut();
             st.online = false;
@@ -200,10 +204,12 @@ impl Network {
             st.overlay = Default::default();
             st.mute_list = None;
             st.away = false;
+            st.appearances.clear();
+            st.simulator_version.clear();
             st.inventory_root = login.inventory_root;
             st.library_root = login.library_root;
             st.library_owner = login.library_owner;
-            st.agent_appearance_service = login.agent_appearance_service.clone();
+            st.agent_appearance_service = agent_appearance_service;
             st.sound_upload_cost = login.sound_upload_cost;
         }
         self.shared
@@ -213,6 +219,13 @@ impl Network {
             crate::grid::GridKind::from_url(&login.seed_capability),
             "the seed capability's host",
         );
+        if self.shared.opensim_only() && self.shared.state().grid.guarded() {
+            let end = End::Lost("refused: the login is not on an OpenSim grid".into());
+            self.shared.emit(Event::Disconnected {
+                reason: end.to_string(),
+            });
+            return end;
+        }
         // requests left from before this session have no one waiting any more
         while self.requests.try_recv().is_ok() {}
         let timeouts = self.effective_timeouts();
@@ -221,7 +234,7 @@ impl Network {
             login,
             shutdown,
             &mut self.requests,
-            &self.shared,
+            self.shared.clone(),
             timeouts,
             self.neighbours,
         )
@@ -241,6 +254,12 @@ impl Network {
 }
 
 type TeleportReply = oneshot::Sender<Result<String, String>>;
+type UdpUpload = (Uuid, Option<oneshot::Sender<Result<Uuid, String>>>, Instant);
+
+/// A timed-out upload keeps its place until a late completion arrives or this window expires.
+/// The completion message has no transaction ID, so starting another upload earlier could
+/// associate that late completion with the wrong caller.
+const UDP_UPLOAD_RETIRE: Duration = Duration::from_secs(30);
 
 /// The region a teleport or crossing left, and what the bot knew of it: enough to go back.
 struct Previous {
@@ -253,7 +272,7 @@ struct Previous {
 
 struct Session<'a> {
     login: &'a LoginResponse,
-    shared: &'a Shared,
+    shared: Arc<Shared>,
     http: &'a reqwest::Client,
     timeouts: Timeouts,
     /// The current region's capabilities (secrets of the session, never logged).
@@ -303,9 +322,11 @@ struct Session<'a> {
     /// The body's rotation in the agent updates.
     rotation: Quat,
     /// Inventory items being created, by callback number.
-    created: HashMap<u32, oneshot::Sender<Uuid>>,
+    created: HashMap<u32, oneshot::Sender<Result<Uuid, String>>>,
+    /// Outgoing friendship offers by transaction, so an acceptance can be matched to its offer.
+    friendship_offers: HashMap<Uuid, Uuid>,
     /// Assets uploaded over UDP and not yet answered, oldest first, with their transactions.
-    udp_uploads: std::collections::VecDeque<(Uuid, oneshot::Sender<Result<Uuid, String>>)>,
+    udp_uploads: std::collections::VecDeque<UdpUpload>,
     next_callback: u32,
     /// The outfit was asked to be baked this session.
     appearance_asked: bool,
@@ -556,13 +577,9 @@ impl Session<'_> {
                 );
             }
             Interaction::OfferFriendship { to } => {
-                self.send_im(
-                    to,
-                    dialog::FRIENDSHIP_OFFERED,
-                    Uuid::new_v4(),
-                    "",
-                    Vec::new(),
-                );
+                let transaction = Uuid::new_v4();
+                self.friendship_offers.insert(transaction, to);
+                self.send_im(to, dialog::FRIENDSHIP_OFFERED, transaction, "", Vec::new());
             }
             Interaction::EndFriendship { to } => {
                 let mut m = TerminateFriendship::default();
@@ -972,6 +989,7 @@ impl Session<'_> {
                     p.seed,
                     n.name(),
                     self.timeouts.event_queue_errors,
+                    self.shared.clone(),
                 ));
             }
             if !self.neighbours.keep(n) {
@@ -999,6 +1017,28 @@ impl Session<'_> {
         }
     }
 
+    fn prune_udp_uploads(&mut self) {
+        let now = Instant::now();
+        for (_, tx, _) in &mut self.udp_uploads {
+            if tx.as_ref().is_some_and(|sender| sender.is_closed()) {
+                *tx = None;
+            }
+        }
+        self.udp_uploads.retain(|(_, tx, started)| {
+            tx.is_some() || now.duration_since(*started) <= UDP_UPLOAD_RETIRE
+        });
+    }
+
+    fn retire_udp_uploads(&mut self, reason: &str) {
+        for (_, tx, _) in &mut self.udp_uploads {
+            if let Some(sender) = tx.take()
+                && !sender.is_closed()
+            {
+                let _ = sender.send(Err(reason.to_owned()));
+            }
+        }
+    }
+
     /// Ask the region's seed for the capabilities, then poll its event queue; the previous
     /// region's queue is dropped.
     fn start_caps(&mut self, seed: String) {
@@ -1011,9 +1051,23 @@ impl Session<'_> {
         self.eq_open = true;
         let http = self.http.clone();
         let max_errors = self.timeouts.event_queue_errors;
+        let shared = self.shared.clone();
         self.caps_task = Some(tokio::spawn(async move {
-            match caps::resolve_seed(&http, &seed).await {
+            if !shared.capability_policy().allows(&seed) {
+                log::warn!("the seed capability is not allowed on this grid");
+                let _ = tx.send(EqMessage::Lost);
+                return;
+            }
+            match caps::resolve_seed(&http, &seed, shared.capability_policy()).await {
                 Ok(caps) => {
+                    if caps
+                        .values()
+                        .any(|url| !shared.capability_policy().allows(url))
+                    {
+                        log::warn!("the region returned a capability that is not allowed");
+                        let _ = tx.send(EqMessage::Lost);
+                        return;
+                    }
                     log::info!("{} capabilities", caps.len());
                     let _ = tx.send(EqMessage::Caps(caps.clone()));
                     match caps.get("EventQueueGet") {
@@ -1039,6 +1093,18 @@ impl Session<'_> {
     /// until the arrival, to go back to if the new one fails ([`Session::go_back`]); then, with
     /// neighbours on, as a neighbour until it closes the circuit.
     fn switch_region(&mut self, addr: SocketAddr, region_handle: u64, seed: String) {
+        self.shared.learn_grid(
+            crate::grid::GridKind::from_url(&seed),
+            "the new region's seed",
+        );
+        if (self.shared.opensim_only() && self.shared.state().grid.guarded())
+            || !self.shared.capability_policy().allows(&seed)
+        {
+            log::warn!("refused a region change to a grid that is not allowed");
+            self.teleport_failed("the new region is not allowed on this grid".into());
+            return;
+        }
+        self.retire_udp_uploads("the region changed");
         log::info!("moving to region {:x} at {addr}", region_handle);
         self.circuit.flush_acks(&self.sock);
         let left = std::mem::replace(&mut self.circuit, Circuit::new(addr));
@@ -1083,12 +1149,15 @@ impl Session<'_> {
         // the objects asked about stayed behind: their waits end
         self.settle_property_waits();
         self.transfers.clear();
+        self.reset_script_waits();
         // the file was for the region left
         self.terrain_failed("the bot left the region".into());
         {
             let mut st = self.shared.state_mut();
             st.region = None;
             st.sitting_on = None;
+            st.appearances.clear();
+            st.simulator_version.clear();
             st.avatars.clear();
             st.parcel = None;
             st.region_parcels = None;
@@ -1172,6 +1241,10 @@ impl Session<'_> {
         if seed.is_empty() || addr == self.addr() {
             return;
         }
+        if !self.shared.capability_policy().allows(seed) {
+            log::warn!("refused a neighbour seed that is not allowed on this grid");
+            return;
+        }
         let (http, max_errors) = (self.http.clone(), self.timeouts.event_queue_errors);
         match self.neighbours.get_mut(&addr) {
             Some(n) if !n.polled() => {
@@ -1181,6 +1254,7 @@ impl Session<'_> {
                     seed.to_owned(),
                     name,
                     max_errors,
+                    self.shared.clone(),
                 ));
             }
             Some(_) => {}
@@ -1218,6 +1292,7 @@ impl Session<'_> {
             st.region = Some(p.region);
             st.position = p.position;
         }
+        self.reset_script_waits();
         self.start_caps(p.seed);
         self.publish_neighbours();
         self.send_agent_update();
@@ -1547,6 +1622,7 @@ impl Session<'_> {
         self.estate_waits.retain_open();
         self.profile_waits.retain_open();
         self.created.retain(|_, tx| !tx.is_closed());
+        self.prune_udp_uploads();
         if now.duration_since(self.circuit.last_recv) > self.timeouts.region_silence
             && self.previous.is_none()
         {
@@ -1575,10 +1651,28 @@ impl Session<'_> {
             position: b.position,
             binary_bucket: b.binary_bucket,
         };
-        self.on_session_message(&im);
+        if im.to_agent_id != self.login.agent_id {
+            log::debug!("ignored an instant message addressed to another agent");
+            return;
+        }
+        if im.dialog == crate::events::dialog::SESSION_SEND && !im.from_group {
+            log::debug!("ignored a group chat message without group evidence");
+            return;
+        }
         if im.dialog == crate::events::dialog::FRIENDSHIP_ACCEPTED && !im.offline {
+            if !self
+                .friendship_offers
+                .values()
+                .any(|to| *to == im.from_agent_id)
+            {
+                log::warn!("ignored a friendship acceptance without a matching offer");
+                return;
+            }
+            self.friendship_offers
+                .retain(|_, to| *to != im.from_agent_id);
             self.on_friendship_accepted(im.from_agent_id);
         }
+        self.on_session_message(&im);
         self.shared.emit(Event::InstantMessage(im));
     }
 
@@ -1962,8 +2056,10 @@ impl Session<'_> {
             let m: TerminateFriendship = pkt.decode()?;
             let other = m.ex_block.other_id;
             let mut st = self.shared.state_mut();
-            st.friends.retain(|f| *f != other);
-            st.friends_online.retain(|f| *f != other);
+            if m.agent_data.agent_id == self.login.agent_id && st.friends.contains(&other) {
+                st.friends.retain(|f| *f != other);
+                st.friends_online.retain(|f| *f != other);
+            }
         } else if id == OnlineNotification::ID || id == OfflineNotification::ID {
             let online = id == OnlineNotification::ID;
             let ids: Vec<Uuid> = if online {
@@ -1991,7 +2087,10 @@ impl Session<'_> {
         } else if id == AssetUploadComplete::ID {
             let m: AssetUploadComplete = pkt.decode()?;
             // answered in the order sent: the bot uploads one asset at a time
-            if let Some((transaction, tx)) = self.udp_uploads.pop_front() {
+            if let Some((transaction, tx, _)) = self.udp_uploads.pop_front()
+                && let Some(tx) = tx
+                && !tx.is_closed()
+            {
                 let _ = tx.send(if m.asset_block.success {
                     Ok(transaction)
                 } else {
@@ -2003,9 +2102,18 @@ impl Session<'_> {
             }
         } else if id == UpdateCreateInventoryItem::ID {
             let m: UpdateCreateInventoryItem = pkt.decode()?;
+            if m.agent_data.agent_id != self.login.agent_id {
+                log::warn!("ignored an inventory creation reply for another agent");
+                return Ok(None);
+            }
             for it in &m.inventory_data {
                 if let Some(tx) = self.created.remove(&it.callback_id) {
-                    let _ = tx.send(it.item_id);
+                    let result = if !m.agent_data.sim_approved || it.item_id.is_nil() {
+                        Err("the region refused the inventory creation".into())
+                    } else {
+                        Ok(it.item_id)
+                    };
+                    let _ = tx.send(result);
                 }
             }
         } else if id == MapBlockReply::ID {
@@ -2509,7 +2617,7 @@ async fn run(
     login: &LoginResponse,
     mut shutdown: watch::Receiver<bool>,
     requests: &mut mpsc::Receiver<Request>,
-    shared: &Shared,
+    shared: Arc<Shared>,
     timeouts: Timeouts,
     neighbours: bool,
 ) -> End {
@@ -2527,7 +2635,7 @@ async fn run(
     let mut s = Session {
         caps: HashMap::new(),
         login,
-        shared,
+        shared: shared.clone(),
         http,
         timeouts,
         eq_rx,
@@ -2570,6 +2678,7 @@ async fn run(
         scripts: Default::default(),
         appearance_asked: false,
         created: HashMap::new(),
+        friendship_offers: HashMap::new(),
         udp_uploads: Default::default(),
         next_callback: 0,
         controls: 0,
@@ -2648,6 +2757,10 @@ async fn run(
     if let Some(task) = s.caps_task.take() {
         task.abort();
     }
+    s.retire_udp_uploads("the session ended");
+    s.udp_uploads.clear();
+    s.friendship_offers.clear();
+    s.reset_script_waits();
     if let Some(Some(reply)) = s.teleport.take() {
         let _ = reply.send(Err("the session ended".into()));
     }

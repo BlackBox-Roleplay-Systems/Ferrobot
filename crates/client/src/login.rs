@@ -356,16 +356,27 @@ fn parse_success(v: &Llsd) -> Result<LoginResponse, LoginError> {
         .map_err(|_| LoginError::Malformed("sim_ip"))?;
     let sim_port =
         u16::try_from(v["sim_port"].as_i32()).map_err(|_| LoginError::Malformed("sim_port"))?;
+    if sim_port == 0 {
+        return Err(LoginError::Malformed("sim_port"));
+    }
+    let session_id = uuid("session_id");
+    if session_id.is_nil() {
+        return Err(LoginError::Malformed("session_id"));
+    }
+    let seed_capability = v["seed_capability"].as_str().to_owned();
+    if crate::grid::GridKind::from_url(&seed_capability) == crate::grid::GridKind::Unknown {
+        return Err(LoginError::Malformed("seed_capability"));
+    }
     Ok(LoginResponse {
         agent_id,
-        session_id: uuid("session_id"),
+        session_id,
         secure_session_id: uuid("secure_session_id"),
         first_name: v["first_name"].as_str().trim_matches('"').to_owned(),
         last_name: v["last_name"].as_str().trim_matches('"').to_owned(),
         sim_ip,
         sim_port,
         circuit_code: v["circuit_code"].as_u32(),
-        seed_capability: v["seed_capability"].as_str().to_owned(),
+        seed_capability,
         message: v["message"].as_str().to_owned(),
         inventory_root: v["inventory-root"][0]["folder_id"].as_uuid(),
         library_root: v["inventory-lib-root"][0]["folder_id"].as_uuid(),
@@ -408,6 +419,19 @@ fn parse_home(s: &str) -> Option<crate::state::Home> {
     })
 }
 
+/// A guarded grid must never receive a replayable password hash over plaintext HTTP.
+fn check_login_transport(uri: &str) -> Result<(), LoginError> {
+    let url =
+        reqwest::Url::parse(uri.trim()).map_err(|_| LoginError::Malformed("invalid login URI"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(LoginError::Malformed("unsupported login URI scheme"));
+    }
+    if crate::grid::GridKind::from_login_uri(uri).guarded() && url.scheme() != "https" {
+        return Err(LoginError::Malformed("a guarded login requires HTTPS"));
+    }
+    Ok(())
+}
+
 /// The login exchange, following "indeterminate" answers and redirects where `may_follow` allows.
 /// `http` must be built with `redirect_policy`.
 pub async fn login(
@@ -430,6 +454,7 @@ pub async fn login_with(
     let mut method = "login_to_simulator".to_owned();
     let params = build_params_with(req, with);
     for _attempt in 0..5 {
+        check_login_transport(&uri)?;
         let body = xmlrpc::build_call(&method, &params);
         let resp = http
             .post(&uri)
@@ -455,10 +480,9 @@ pub async fn login_with(
             uri = next.into();
             continue;
         }
-        let bytes = resp
-            .bytes()
+        let bytes = crate::caps::read_limited(resp, crate::caps::MAX_RESPONSE)
             .await
-            .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
+            .map_err(|e| LoginError::Http(e.to_string()))?;
         if !status.is_success() {
             return Err(LoginError::Http(format!("HTTP {status}")));
         }
@@ -567,6 +591,17 @@ mod tests {
         assert!(!may_follow("https://grid.example/", "ftp://grid.example/"));
     }
 
+    #[test]
+    fn guarded_logins_require_https() {
+        assert!(check_login_transport(SL_MAIN_GRID).is_ok());
+        assert!(
+            check_login_transport("http://login.agni.lindenlab.com/cgi-bin/login.cgi").is_err()
+        );
+        assert!(check_login_transport("http://secondlife.com.example/").is_err());
+        assert!(check_login_transport("http://127.0.0.1:9000/").is_ok());
+        assert!(check_login_transport("not an address").is_err());
+    }
+
     /// A login to an OpenSim grid is never sent on to Second Life, by a redirect or an
     /// "indeterminate" answer: the guard decided from the login address stays true.
     #[test]
@@ -641,8 +676,10 @@ mod tests {
         let reply = |benefits: Llsd| {
             ferro_llsd::llsd_map! {
                 "agent_id" => Uuid::from_u128(1),
+                "session_id" => Uuid::from_u128(2),
                 "sim_ip" => "127.0.0.1",
                 "sim_port" => 13000,
+                "seed_capability" => "http://127.0.0.1:9000/",
                 "account_level_benefits" => benefits,
             }
         };
