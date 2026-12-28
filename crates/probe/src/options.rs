@@ -18,7 +18,7 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
                         hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
-                        social, scripts, ais, ais-hg, hg-social (all)
+                        social, scripts, walk, walk-slow, ais, ais-hg, hg-social (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
@@ -153,6 +153,10 @@ pub enum Scenario {
     /// A script saved, put into a box, run, touched, a dialog answered, stopped, started,
     /// reset, saved again in the box, and a compile error reported.
     Scripts,
+    /// Jumps standing, walking and running, and low steps walked and run up, measured by a script.
+    Walk,
+    /// The low steps, walked up slowly (AGENT_CONTROL_STOP held).
+    WalkSlow,
     /// AIS v3 as the viewer drives it, through Tranquillity's operator checklist (checks 1 to
     /// 20): an empty-cache fetch, renames, deletes, Empty Trash, a library copy, an outfit, a
     /// wearable saved, thumbnails, favorites, sale and permissions, folder types, orphans, links,
@@ -203,6 +207,8 @@ impl Scenario {
             "inventory" => vec![Scenario::Inventory],
             "social" => vec![Scenario::Social],
             "scripts" => vec![Scenario::Scripts],
+            "walk" => vec![Scenario::Walk],
+            "walk-slow" => vec![Scenario::WalkSlow],
             "ais" => vec![Scenario::Ais],
             "ais-hg" => vec![Scenario::AisHg],
             "hg-social" => vec![Scenario::HgSocial],
@@ -345,6 +351,12 @@ impl Options {
         }
         if o.bots > 1 && o.scenarios.contains(&Scenario::Objects) {
             return Err("--scenarios objects runs with one bot".into());
+        }
+        // one course, always at the same place
+        if o.bots > 1
+            && (o.scenarios.contains(&Scenario::Walk) || o.scenarios.contains(&Scenario::WalkSlow))
+        {
+            return Err("--scenarios walk and walk-slow run with one bot".into());
         }
         if (o.scenarios.contains(&Scenario::Hypergrid)
             || o.scenarios.contains(&Scenario::HgContent)
@@ -738,6 +750,16 @@ mod tests {
             "restarts with one bot"
         );
         assert!(with(&[&["--scenarios", "social", "--bots", "2"][..], &ra].concat()).is_ok());
+    }
+
+    #[test]
+    fn the_walk_scenarios() {
+        let base = ["--user", "u", "--password-file", "pw"];
+        let with = |more: &[&str]| parse(&[&base[..], more].concat());
+        let o = with(&["--scenarios", "walk,walk-slow"]).expect("options");
+        assert_eq!(o.scenarios, vec![Scenario::Walk, Scenario::WalkSlow]);
+        assert!(with(&["--scenarios", "walk", "--bots", "2"]).is_err());
+        assert!(with(&["--scenarios", "walk-slow", "--bots", "2"]).is_err());
     }
 
     #[test]

@@ -30,6 +30,7 @@ mod objects;
 mod scripts;
 mod sessions;
 mod social;
+mod walk;
 
 /// How long a teleport may take to put the avatar at its target.
 const ARRIVAL_WAIT: Duration = Duration::from_secs(15);
@@ -132,6 +133,8 @@ impl Probe {
                 Scenario::Kick => self.kick(on).await,
                 Scenario::Bake => self.bake(on).await,
                 Scenario::Objects => self.objects(on).await,
+                Scenario::Walk => self.walk(on, false).await,
+                Scenario::WalkSlow => self.walk(on, true).await,
                 Scenario::Inventory => self.inventory(on).await,
                 Scenario::Ais => self.ais(on).await,
                 Scenario::AisHg => self.ais_hg(on).await,
@@ -530,6 +533,8 @@ impl Probe {
             | Scenario::Kick
             | Scenario::Bake
             | Scenario::Objects
+            | Scenario::Walk
+            | Scenario::WalkSlow
             | Scenario::Inventory
             | Scenario::Ais
             | Scenario::AisHg
