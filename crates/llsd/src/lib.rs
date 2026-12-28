@@ -80,32 +80,6 @@ impl Budget {
     }
 }
 
-#[cfg(test)]
-mod budget_tests {
-    use super::*;
-
-    #[test]
-    fn budget_grows_with_the_input_up_to_the_cap() {
-        assert_eq!(Budget::for_input(0).left, PARSED_BYTES_FLOOR);
-        assert_eq!(Budget::for_input(1000).left, 16_000 + PARSED_BYTES_FLOOR);
-        // a whole decompressed mesh section (32 MB) gets the cap, not 512 MB
-        assert_eq!(Budget::for_input(32 << 20).left, MAX_PARSED_BYTES);
-        assert_eq!(Budget::for_input(usize::MAX).left, MAX_PARSED_BYTES);
-        // the viewer's own files keep the per-byte rule only
-        assert_eq!(
-            Budget::for_local_input(32 << 20).left,
-            (512 << 20) + PARSED_BYTES_FLOOR
-        );
-        let mut b = Budget::for_input(0);
-        assert!(b.charge_values(PARSED_BYTES_FLOOR / VALUE_COST).is_ok());
-        assert!(matches!(b.charge(1), Err(LlsdError::TooLarge)));
-        assert!(matches!(
-            Budget::for_input(0).charge_values(usize::MAX),
-            Err(LlsdError::TooLarge)
-        ));
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Llsd {
     #[default]
@@ -411,4 +385,30 @@ macro_rules! llsd_map {
         $( m.insert(($k).to_string(), $crate::Llsd::from($v)); )*
         $crate::Llsd::Map(m)
     }};
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn budget_grows_with_the_input_up_to_the_cap() {
+        assert_eq!(Budget::for_input(0).left, PARSED_BYTES_FLOOR);
+        assert_eq!(Budget::for_input(1000).left, 16_000 + PARSED_BYTES_FLOOR);
+        // a whole decompressed mesh section (32 MB) gets the cap, not 512 MB
+        assert_eq!(Budget::for_input(32 << 20).left, MAX_PARSED_BYTES);
+        assert_eq!(Budget::for_input(usize::MAX).left, MAX_PARSED_BYTES);
+        // the viewer's own files keep the per-byte rule only
+        assert_eq!(
+            Budget::for_local_input(32 << 20).left,
+            (512 << 20) + PARSED_BYTES_FLOOR
+        );
+        let mut b = Budget::for_input(0);
+        assert!(b.charge_values(PARSED_BYTES_FLOOR / VALUE_COST).is_ok());
+        assert!(matches!(b.charge(1), Err(LlsdError::TooLarge)));
+        assert!(matches!(
+            Budget::for_input(0).charge_values(usize::MAX),
+            Err(LlsdError::TooLarge)
+        ));
+    }
 }
