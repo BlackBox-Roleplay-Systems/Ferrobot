@@ -679,6 +679,14 @@ LibreMetaverse client, in Rust, on the same client as the bot.
 - 🟡 `scripts`: a script saved in the inventory and put into a box, read back from the box's contents,
   run, touched, a dialog answered, stopped, started, reset, saved again inside the box, a compile
   error reported. Run on the 1.2 RC rig (2026-11-23): every step right, the engine InWorldz.Phlox
+- 🟡 `walk` and `walk-slow`: jumps (standing, walking, running) and low steps of 1 to 50 cm, solid
+  and hollow, on a course the bot builds, measured by a script in the region; the client holds the
+  jump key (`Move::Jump`) and walks slowly (`Move::Slow`). Run on Tranquillity's develop with
+  ubODE, BulletSim and Jolt (2026-12-28): jumps of 0 to 7.3 m, ubODE throws the avatar up at 10 to
+  40 cm and stops it at 50 cm, BulletSim stops a slow avatar at a hollow block of 1 cm. Every step
+  right with OpenSim-NGC/OpenSim-Tranquillity#868,
+  OpenSim-NGC/OpenSim-Tranquillity#869 and OpenSim-NGC/OpenSim-Tranquillity#870
+- ⬜ `walk` on moving objects, linksets, stairs, ramps and under a low ceiling
 - 🟡 The client's scripts (`scripts.rs`, Aurora's scripts.rs and task_inventory.rs): `create_script`,
   `save_script` (UpdateScriptAgent), `save_task_script` (UpdateScriptTask, the compile result),
   `task_inventory` (RequestTaskInventory, the file by xfer; not yet the RequestTaskInventory
