@@ -47,6 +47,7 @@ pub fn handle(shared: &Arc<Shared>, body: &[u8]) -> Response {
         close_queue: false,
         fail_queue: false,
         silent: false,
+        last_sent: None,
         eq_id: 0,
     };
     let mut r = Map::new();

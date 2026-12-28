@@ -38,7 +38,7 @@ use ferro_llsd::{Llsd, Map};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
@@ -641,6 +641,8 @@ struct Session {
     /// The region neither answers nor sends anything on the session's circuit, as a region that
     /// hangs or a network that drops everything.
     silent: bool,
+    /// When the region last sent something on the session's circuit.
+    last_sent: Option<Instant>,
     eq_id: i32,
 }
 
@@ -774,6 +776,20 @@ impl Shared {
     /// The region says nothing on this session's circuit ([`TestGrid::silence_region`]).
     fn silent(&self, n: u32) -> bool {
         self.state().sessions.get(&n).is_some_and(|s| s.silent)
+    }
+
+    /// True if the region may send on this session's circuit, which is then noted as the last time
+    /// it did. Checked and noted under one lock: once [`TestGrid::silence_region`] has returned,
+    /// no later packet is let through.
+    fn may_send(&self, n: u32) -> bool {
+        match self.state().sessions.get_mut(&n) {
+            Some(s) if s.silent => false,
+            Some(s) => {
+                s.last_sent = Some(Instant::now());
+                true
+            }
+            None => true,
+        }
     }
 
     fn end_session(&self, n: u32) {
@@ -1565,11 +1581,13 @@ impl TestGrid {
     }
 
     /// The region goes silent on the latest session's circuit: no acks, no pings, no answers,
-    /// nothing it was asked to send. Its event queue goes on as before.
-    pub fn silence_region(&self) {
-        if let Some(s) = latest(&mut self.shared.state()) {
-            s.silent = true;
-        }
+    /// nothing it was asked to send. Its event queue goes on as before. Returns when it last sent
+    /// something there: the silence, as the bot counts it, starts then and not now.
+    pub fn silence_region(&self) -> Option<Instant> {
+        let mut st = self.shared.state();
+        let s = latest(&mut st)?;
+        s.silent = true;
+        s.last_sent
     }
 
     /// A command for the region the latest session's agent is in.
