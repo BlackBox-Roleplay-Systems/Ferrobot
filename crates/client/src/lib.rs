@@ -261,6 +261,10 @@ pub enum Move {
     Walk(WalkKey, Duration),
     /// Let go of the movement key.
     WalkStop,
+    /// Hold the jump key for this long, with the movement key held or not.
+    Jump(Duration),
+    /// Hold AGENT_CONTROL_STOP in every update, or not: the region walks the bot slowly.
+    Slow(bool),
     /// Follow an avatar of the region, keeping this distance (metres) from it, until it leaves,
     /// [`Move::FollowStop`], [`Move::Stop`], another walk, a seat, a teleport or the logout.
     Follow { avatar: Uuid, distance: f32 },
