@@ -357,14 +357,14 @@ async fn a_silent_region_is_lost_then_the_bot_logs_in_again() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(!bot.log().contains("connection lost"), "{}", bot.log());
 
-    grid.silence_region();
-    let silent_since = tokio::time::Instant::now();
+    // the bot counts from the last packet it got, up to 2 s (a ping) before the region went silent
+    let last_sent = grid.silence_region().expect("the region sent something");
     bot.wait_log("connection lost: nothing from the region for 3 s")
         .await;
+    let silence = last_sent.elapsed();
     assert!(
-        silent_since.elapsed() >= Duration::from_millis(2900),
-        "lost after {:?}\n{}",
-        silent_since.elapsed(),
+        silence >= Duration::from_secs(3),
+        "lost after {silence:?}\n{}",
         bot.log()
     );
     arrived(&grid, &bot, 2).await;

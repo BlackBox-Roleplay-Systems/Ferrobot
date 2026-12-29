@@ -68,7 +68,7 @@ impl Region {
         let Some(c) = self.clients.get_mut(&to) else {
             return;
         };
-        if self.shared.silent(c.n) {
+        if !self.shared.may_send(c.n) {
             return;
         }
         let seq = c.next_seq;
