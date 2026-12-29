@@ -92,6 +92,10 @@ pub(super) async fn new_item_in(
 /// A new box of the bot's at `at` (ObjectAdd), once the region shows it and its properties name
 /// the bot its owner.
 pub(super) async fn new_box(client: &Client, at: Vec3) -> Result<Root, String> {
+    new_box_sized(client, at, Vec3::splat(0.5)).await
+}
+
+pub(super) async fn new_box_sized(client: &Client, at: Vec3, size: Vec3) -> Result<Root, String> {
     let before: HashSet<Uuid> = client
         .root_objects()
         .await
@@ -99,10 +103,7 @@ pub(super) async fn new_box(client: &Client, at: Vec3) -> Result<Root, String> {
         .into_iter()
         .map(|r| r.full_id)
         .collect();
-    client
-        .add_box(at, Vec3::new(0.5, 0.5, 0.5))
-        .await
-        .map_err(|e| e.to_string())?;
+    client.add_box(at, size).await.map_err(|e| e.to_string())?;
     new_root_near(client, &before, at, Duration::from_secs(10))
         .await
         .ok_or_else(|| "no box of the bot's came".into())

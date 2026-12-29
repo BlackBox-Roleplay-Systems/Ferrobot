@@ -98,6 +98,7 @@ crates/
     src/scenarios/social.rs  two avatars: chat, IMs, friendship, a teleport offer, a gift
     src/scenarios/scripts.rs  a script saved, put in a box, run, touched, a dialog, stop, start,
                            reset, a compile error
+    src/scenarios/walk.rs  jumps and low steps, on a course the bot builds, measured by a script
     src/admin.rs           OpenSim's RemoteAdmin: accounts for the bots, region restarts
     src/survey/            `ferro-probe survey`, a read-only scorecard of a grid for its owner:
                            mod.rs (options, grids file, the run), wire.rs (the closed list of

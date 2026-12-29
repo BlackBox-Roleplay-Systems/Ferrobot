@@ -2,7 +2,8 @@
 //! home, active group, groups, health), names both ways, events, and requests between sessions.
 
 use ferro_client::login::{self, LoginRequest, StartLocation};
-use ferro_client::{Client, ClientError, End, Event};
+use ferro_client::walking::{WalkKey, control};
+use ferro_client::{Client, ClientError, End, Event, Move};
 use ferro_testgrid::{GridConfig, Seen, TestGrid};
 use glam::Vec3;
 use std::time::Duration;
@@ -218,6 +219,48 @@ async fn after_the_session_requests_fail_at_once_and_the_state_says_offline() {
         client.name(Uuid::from_u128(0x5eed_0002)).await,
         Err(ClientError::NotConnected)
     );
+}
+
+/// Waits for an agent update whose control flags are exactly these.
+async fn controls_seen(r: &Running, from: usize, flags: u32) -> bool {
+    r.grid
+        .wait_until(WAIT, |seen| {
+            seen.iter()
+                .skip(from)
+                .any(|s| matches!(s, Seen::Controls { flags: f } if *f == flags))
+        })
+        .await
+}
+
+#[tokio::test]
+async fn the_jump_key_and_the_slow_walk_go_with_the_movement_key() {
+    let r = connect().await;
+    let forward = WalkKey::Forward.flags();
+    let jump = control::UP_POS | control::FAST_UP;
+    let walk = Move::Walk(WalkKey::Forward, Duration::from_secs(60));
+    let order = |m| r.client.move_bot(m);
+
+    order(walk).await.expect("walk");
+    order(Move::Jump(Duration::from_millis(300)))
+        .await
+        .expect("jump");
+    assert!(controls_seen(&r, 0, forward | jump).await);
+    // let go by itself, the walk goes on
+    let from = r.grid.seen().len();
+    assert!(controls_seen(&r, from, forward).await);
+
+    order(Move::Slow(true)).await.expect("slow");
+    assert!(controls_seen(&r, from, forward | control::STOP).await);
+    order(Move::Slow(false)).await.expect("not slow");
+
+    // a stop lets go of a jump key still held
+    order(Move::Jump(Duration::from_secs(60)))
+        .await
+        .expect("jump");
+    let from = r.grid.seen().len();
+    order(Move::Stop).await.expect("stop");
+    assert!(controls_seen(&r, from, 0).await);
+    r.logout().await;
 }
 
 fn some_resident() -> ferro_testgrid::Resident {

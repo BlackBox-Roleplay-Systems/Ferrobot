@@ -20,8 +20,10 @@ pub mod control {
     pub const AT_NEG: u32 = 0x0000_0002;
     pub const LEFT_POS: u32 = 0x0000_0004;
     pub const LEFT_NEG: u32 = 0x0000_0008;
+    pub const UP_POS: u32 = 0x0000_0010;
     pub const FAST_AT: u32 = 0x0000_0400;
     pub const FAST_LEFT: u32 = 0x0000_0800;
+    pub const FAST_UP: u32 = 0x0000_1000;
     pub const FLY: u32 = 0x0000_2000;
     pub const STOP: u32 = 0x0000_4000;
     pub const STAND_UP: u32 = 0x0001_0000;
@@ -62,6 +64,14 @@ impl Walking {
     pub fn new(key: WalkKey, hold: Duration, now: Instant) -> Self {
         Walking {
             flags: key.flags(),
+            until: now + hold,
+        }
+    }
+
+    /// The jump key.
+    pub fn jump(hold: Duration, now: Instant) -> Self {
+        Walking {
+            flags: control::UP_POS | control::FAST_UP,
             until: now + hold,
         }
     }
@@ -244,6 +254,9 @@ mod tests {
         let w = Walking::new(WalkKey::Forward, Duration::from_secs(2), now);
         assert!(!w.over(now + Duration::from_secs(1)));
         assert!(w.over(now + Duration::from_secs(2)));
+        let j = Walking::jump(Duration::from_secs(1), now);
+        assert_eq!(j.flags, UP_POS | FAST_UP);
+        assert!(j.over(now + Duration::from_secs(1)));
     }
 
     #[test]

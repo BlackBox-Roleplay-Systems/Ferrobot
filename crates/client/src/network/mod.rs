@@ -298,6 +298,8 @@ struct Session<'a> {
     sent_flags: crate::walking::SentFlags,
     /// A movement key held, until when.
     walking: Option<crate::walking::Walking>,
+    /// The jump key, held.
+    jumping: Option<crate::walking::Walking>,
     /// An avatar being followed.
     follow: Option<crate::walking::Follow>,
     /// The body's rotation in the agent updates.
@@ -396,7 +398,10 @@ impl Session<'_> {
 
     /// The control flags of the next agent update.
     fn flags(&self) -> u32 {
-        self.controls | self.walking.map_or(0, |w| w.flags) | self.controls_once
+        self.controls
+            | self.walking.map_or(0, |w| w.flags)
+            | self.jumping.map_or(0, |w| w.flags)
+            | self.controls_once
     }
 
     /// Face a place of the region (the autopilot's way, as SecondBot's TurnToward before it).
@@ -429,9 +434,10 @@ impl Session<'_> {
         self.send(&m, true);
     }
 
-    /// A new movement order: the key held is let go and the follow ends. Nothing is sent.
+    /// A new movement order: the keys held are let go and the follow ends. Nothing is sent.
     fn end_walks(&mut self) {
         self.walking = None;
+        self.jumping = None;
         if let Some(f) = self.follow.take() {
             log::info!("no longer following {}", f.leader);
         }
@@ -789,6 +795,16 @@ impl Session<'_> {
                 self.walking = Some(crate::walking::Walking::new(key, hold, Instant::now()));
             }
             Move::WalkStop => self.walking = None,
+            Move::Jump(hold) => {
+                self.jumping = Some(crate::walking::Walking::jump(hold, Instant::now()));
+            }
+            Move::Slow(on) => {
+                if on {
+                    self.controls |= STOP;
+                } else {
+                    self.controls &= !STOP;
+                }
+            }
             Move::Follow { avatar, distance } => {
                 self.end_walks();
                 log::info!("following {avatar}, {distance} m behind");
@@ -1523,11 +1539,15 @@ impl Session<'_> {
                 log::debug!("walking: key let go");
                 self.walking = None;
             }
+            if self.jumping.is_some_and(|w| w.over(now)) {
+                self.jumping = None;
+            }
             // One a second keeps the agent alive; a change of the flags is confirmed by one more
             // (Aurora's agent_update.rs). While a key is held, one each tick (10 a second): the
             // viewer sends one whenever its camera, which follows the walking avatar, moves, and
             // LibreMetaverse's walk commands every 100 ms.
             if self.walking.is_some()
+                || self.jumping.is_some()
                 || self.sent_flags.confirm()
                 || self.flags() != self.sent_flags.last()
                 || now.duration_since(self.last_update) >= AGENT_UPDATE_INTERVAL
@@ -2576,6 +2596,7 @@ async fn run(
         controls_once: 0,
         sent_flags: Default::default(),
         walking: None,
+        jumping: None,
         follow: None,
         rotation: Quat::IDENTITY,
     };
