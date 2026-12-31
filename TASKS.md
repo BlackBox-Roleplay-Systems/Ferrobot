@@ -687,6 +687,13 @@ LibreMetaverse client, in Rust, on the same client as the bot.
   right with OpenSim-NGC/OpenSim-Tranquillity#868,
   OpenSim-NGC/OpenSim-Tranquillity#869 and OpenSim-NGC/OpenSim-Tranquillity#870
 - ⬜ `walk` on moving objects, linksets, stairs, ramps and under a low ceiling
+- 🟡 `combat` and `combat-worn`: Second Life's Combat 2.0 with scripted boxes the bot makes, and with
+  a slow on_damage script the bot wears, while a drifting box measures the region's physics. Run on
+  Tranquillity's Combat 2.0 pull requests with Phlox and YEngine (2026-12-31): without
+  OpenSim-NGC/OpenSim-Tranquillity#920 physics stood still for 150 to 241 ms, and without
+  OpenSim-NGC/OpenSim-Tranquillity#921 llAdjustDamage did nothing in YEngine with one worker thread.
+  Every step right with both
+- ⬜ `combat-worn` with several avatars shooting at each other, on vehicles, and over a region border
 - 🟡 The client's scripts (`scripts.rs`, Aurora's scripts.rs and task_inventory.rs): `create_script`,
   `save_script` (UpdateScriptAgent), `save_task_script` (UpdateScriptTask, the compile result),
   `task_inventory` (RequestTaskInventory, the file by xfer; not yet the RequestTaskInventory

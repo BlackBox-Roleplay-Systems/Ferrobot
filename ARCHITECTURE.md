@@ -99,6 +99,8 @@ crates/
     src/scenarios/scripts.rs  a script saved, put in a box, run, touched, a dialog, stop, start,
                            reset, a compile error
     src/scenarios/walk.rs  jumps and low steps, on a course the bot builds, measured by a script
+    src/scenarios/combat.rs  Combat 2.0: damage to a box and the bot, a seat, the combat log, a death
+    src/scenarios/combat_worn.rs  the same with a slow on_damage script worn: does the region go on?
     src/admin.rs           OpenSim's RemoteAdmin: accounts for the bots, region restarts
     src/survey/            `ferro-probe survey`, a read-only scorecard of a grid for its owner:
                            mod.rs (options, grids file, the run), wire.rs (the closed list of
