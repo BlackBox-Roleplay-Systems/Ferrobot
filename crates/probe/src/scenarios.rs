@@ -19,6 +19,8 @@ use uuid::Uuid;
 mod ais;
 mod bake;
 mod bom;
+mod combat;
+mod combat_worn;
 mod group_admin;
 mod groups;
 mod hg_content;
@@ -135,6 +137,8 @@ impl Probe {
                 Scenario::Objects => self.objects(on).await,
                 Scenario::Walk => self.walk(on, false).await,
                 Scenario::WalkSlow => self.walk(on, true).await,
+                Scenario::Combat => self.combat(on).await,
+                Scenario::CombatWorn => self.combat_worn(on).await,
                 Scenario::Inventory => self.inventory(on).await,
                 Scenario::Ais => self.ais(on).await,
                 Scenario::AisHg => self.ais_hg(on).await,
@@ -535,6 +539,8 @@ impl Probe {
             | Scenario::Objects
             | Scenario::Walk
             | Scenario::WalkSlow
+            | Scenario::Combat
+            | Scenario::CombatWorn
             | Scenario::Inventory
             | Scenario::Ais
             | Scenario::AisHg

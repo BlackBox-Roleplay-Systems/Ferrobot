@@ -18,7 +18,8 @@ ferro-probe: teleports and crossings against real regions, timed and judged
                         bounce, lost-crossing, unreachable, restart, sit-cross, land,
                         land-guard, land-faults, abandoned-login, vanish, hypergrid,
                         hg-content, kick, bake, bom, groups, group-admin, objects, inventory,
-                        social, scripts, walk, walk-slow, ais, ais-hg, hg-social (all)
+                        social, scripts, walk, walk-slow, combat, combat-worn, ais, ais-hg,
+                        hg-social (all)
   --rounds N            rounds, each a fresh login (1)
   --bots N              bots at once, each running the scenarios (1): the first is --user, the
                         others the same name with 2, 3… after the last name, the same password
@@ -157,6 +158,12 @@ pub enum Scenario {
     Walk,
     /// The low steps, walked up slowly (AGENT_CONTROL_STOP held).
     WalkSlow,
+    /// Combat 2.0 between scripted boxes and the bot: damage to objects and avatars, a bullet, a
+    /// seat, the combat log, a death, and an object's health through a region restart.
+    Combat,
+    /// Combat 2.0 while the bot wears a script that takes its time in on_damage: the region goes
+    /// on, what the script makes of the damage counts, and the bot dies and lives again.
+    CombatWorn,
     /// AIS v3 as the viewer drives it, through Tranquillity's operator checklist (checks 1 to
     /// 20): an empty-cache fetch, renames, deletes, Empty Trash, a library copy, an outfit, a
     /// wearable saved, thumbnails, favorites, sale and permissions, folder types, orphans, links,
@@ -209,6 +216,8 @@ impl Scenario {
             "scripts" => vec![Scenario::Scripts],
             "walk" => vec![Scenario::Walk],
             "walk-slow" => vec![Scenario::WalkSlow],
+            "combat" => vec![Scenario::Combat],
+            "combat-worn" => vec![Scenario::CombatWorn],
             "ais" => vec![Scenario::Ais],
             "ais-hg" => vec![Scenario::AisHg],
             "hg-social" => vec![Scenario::HgSocial],
@@ -357,6 +366,13 @@ impl Options {
             && (o.scenarios.contains(&Scenario::Walk) || o.scenarios.contains(&Scenario::WalkSlow))
         {
             return Err("--scenarios walk and walk-slow run with one bot".into());
+        }
+        // one restarts the region, the other measures how steadily it goes on
+        if o.bots > 1
+            && (o.scenarios.contains(&Scenario::Combat)
+                || o.scenarios.contains(&Scenario::CombatWorn))
+        {
+            return Err("--scenarios combat and combat-worn run with one bot".into());
         }
         if (o.scenarios.contains(&Scenario::Hypergrid)
             || o.scenarios.contains(&Scenario::HgContent)
@@ -760,6 +776,16 @@ mod tests {
         assert_eq!(o.scenarios, vec![Scenario::Walk, Scenario::WalkSlow]);
         assert!(with(&["--scenarios", "walk", "--bots", "2"]).is_err());
         assert!(with(&["--scenarios", "walk-slow", "--bots", "2"]).is_err());
+    }
+
+    #[test]
+    fn the_combat_scenarios() {
+        let base = ["--user", "u", "--password-file", "pw"];
+        let with = |more: &[&str]| parse(&[&base[..], more].concat());
+        let o = with(&["--scenarios", "combat,combat-worn"]).expect("options");
+        assert_eq!(o.scenarios, vec![Scenario::Combat, Scenario::CombatWorn]);
+        assert!(with(&["--scenarios", "combat", "--bots", "2"]).is_err());
+        assert!(with(&["--scenarios", "combat-worn", "--bots", "2"]).is_err());
     }
 
     #[test]
